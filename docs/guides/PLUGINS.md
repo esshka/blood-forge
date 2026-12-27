@@ -1,6 +1,6 @@
 # Connect Blood Forge to Codex or Claude Code
 
-**[Copy the agent quick start prompt](../../README.md#agent-quick-start)** to set up your current client and render the first pose in one conversation.
+Follow the [agent quick start](../../README.md#agent-quick-start) to install the plugin for your client and ask for a first preview.
 
 The plugin exposes the local Studio executable over the [Model Context Protocol](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports). Both clients share one [server](../../integrations/server.mjs) and one [authoring skill](../../integrations/plugin/skills/forge/SKILL.md). The server uses standard input and output. It needs no API token, network listener or npm install. Your AI client still controls its own model connection and permissions.
 
