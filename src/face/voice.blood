@@ -1,6 +1,6 @@
 namespace forge
 
-// Flattened Win64 raylib 6.2 Music. AudioStream occupies 32 bytes with
+// Flattened 64-bit raylib 6.2 Music. AudioStream occupies 32 bytes with
 // tail padding. The decoder pointer is at byte 48. Only Player owns it.
 @repr(C)
 @derive(Copy)

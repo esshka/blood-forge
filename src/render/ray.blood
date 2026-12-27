@@ -1,6 +1,6 @@
 namespace forge
 
-// Camera3D flattened to match raylib.h on x64. Colors use little-endian RGBA.
+// Camera3D flattened to match raylib.h. Colors use little-endian RGBA.
 @repr(C)
 @derive(Copy)
 priv struct Camera {
@@ -22,7 +22,7 @@ priv struct Typeface {
 @derive(Copy)
 priv struct Pixel { x:f32, y:f32 }
 
-// Win64 raylib.h layouts. Each RenderTexture contains color and depth textures.
+// Each RenderTexture contains color and depth textures.
 @repr(C)
 @derive(Copy)
 priv struct Target {

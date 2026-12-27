@@ -3,7 +3,8 @@
 param([switch]$Render, [switch]$VoiceTest)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$studio = (Resolve-Path -LiteralPath "$root/Studio.exe").Path
+$binary = if ($IsMacOS) { 'Studio' } else { 'Studio.exe' }
+$studio = (Resolve-Path -LiteralPath "$root/$binary").Path
 $work = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ("BloodForge-" + [guid]::NewGuid().ToString('N')))
 Push-Location $work.FullName
 try {

@@ -9,12 +9,17 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+$nodeName = if ($IsMacOS) { 'node' } else { 'node.exe' }
+$node = (Get-Command $nodeName -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 if ([int]((& $node -p 'process.versions.node').Split('.')[0]) -lt 20) {
     throw 'Install Node.js 20 or newer and reopen PowerShell.'
 }
-$studio = Join-Path $PSScriptRoot 'Studio.exe'
-if (!(Test-Path -LiteralPath $studio -PathType Leaf)) { throw 'Run .\build.ps1 before connecting Studio.' }
+$binary = if ($IsMacOS) { 'Studio' } else { 'Studio.exe' }
+$studio = Join-Path $PSScriptRoot $binary
+if (!(Test-Path -LiteralPath $studio -PathType Leaf)) {
+    $build = if ($IsMacOS) { './build.sh' } else { '.\build.ps1' }
+    throw "Run $build before connecting Studio."
+}
 $source = Join-Path $PSScriptRoot 'integrations'
 $server = (Resolve-Path -LiteralPath "$source/server.mjs").Path
 $market = Join-Path $PSScriptRoot '.deps/forge-marketplace'

@@ -279,8 +279,10 @@ priv fn studio(args:Vec<str>) -> u8 needs { Ray,std.sys.Fs,std.sys.Stdio } fails
     defer Ray.drop_target(before.target)
     defer Ray.drop_target(after.target)
     let codes=font_chars()
-    let regular=Ray.load_font(c"C:/Windows/Fonts/segoeui.ttf",22,codes,codes.len().to_i32())
-    let bold=Ray.load_font(c"C:/Windows/Fonts/segoeuib.ttf",23,codes,codes.len().to_i32())
+    let regular_path=if std.os.macos() {c"/System/Library/Fonts/Supplemental/Arial.ttf"} else {c"C:/Windows/Fonts/segoeui.ttf"}
+    let bold_path=if std.os.macos() {c"/System/Library/Fonts/Supplemental/Arial Bold.ttf"} else {c"C:/Windows/Fonts/segoeuib.ttf"}
+    let regular=Ray.load_font(regular_path,22,codes,codes.len().to_i32())
+    let bold=Ray.load_font(bold_path,23,codes,codes.len().to_i32())
     defer Ray.drop_font(regular)
     defer Ray.drop_font(bold)
     if !preview { Ray.fps(60) }

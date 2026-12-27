@@ -18,7 +18,7 @@ Use [Forge/2](../reference/DSL.md) to author a modular character or share an ext
 
 ## Create a legacy Forge/1 ranger
 
-Run the commands from the folder containing Studio.exe. Forge/1 builds a ranger on the humanoid skeleton.
+Run the commands from the project root. In PowerShell on macOS, use `./Studio` in place of `.\Studio.exe`. Forge/1 builds a ranger on the humanoid skeleton.
 
 ```powershell
 $schema = .\Studio.exe --schema | ConvertFrom-Json

@@ -1,16 +1,16 @@
 # Blood Forge
 
-**Build, pose and animate procedural 3D characters from text.** Blood Forge is a Windows editor written in [Blood](https://blood-lang.org/) with a raylib viewport. Artists can edit a character with sliders and a timeline. AI agents can edit the same character through Forge DSL and inspect the result as JSON or rendered frames.
+**Build, pose and animate procedural 3D characters from text.** Blood Forge is a character editor for Windows x64 and Apple Silicon Macs written in [Blood](https://blood-lang.org/) with a raylib viewport. Artists can edit a character with sliders and a timeline. AI agents can edit the same character through Forge DSL and inspect the result as JSON or rendered frames.
 
 [Agent quick start](#agent-quick-start) · [Build and run](#quick-start) · [Plugins](#codex-and-claude-code) · [CLI](#agent-workflow) · [Editor guide](docs/guides/EDITOR.md) · [Forge DSL](docs/reference/PROCEDURAL.md) · [License](#license)
 
 ## Agent quick start
 
-Open the Blood Forge folder in **Codex** or **Claude Code** on Windows. Copy the entire prompt below into a new chat.
+Open the Blood Forge folder in **Codex** or **Claude Code** on Windows or macOS. Copy the entire prompt below into a new chat.
 
 ```text
 Find Blood Forge in this workspace and build Studio if needed.
-If the plugin is missing, use connect.ps1 to install it for this client only.
+If the plugin is missing and PowerShell is available, use connect.ps1 for this client only.
 
 Follow "First preview" in docs/guides/PLUGINS.md. Validate Sauron at frame 22
 with crown=51 and head_turn=15, then show me the rendered timeline and
@@ -25,7 +25,14 @@ The agent can render the first preview before you restart the client. A source c
 
 **Windows ZIP** — Extract the whole archive to a writable folder. If `Studio.exe` is present, open it and skip the build. Keep the `characters/` directory beside it.
 
-**Source checkout** — Use the commands below to build the application.
+**macOS on Apple Silicon** — Install the Xcode Command Line Tools and [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) for macOS arm64. Run these commands from the project root in Terminal.
+
+```sh
+./build.sh
+./Studio
+```
+
+Studio uses the system Arial fonts. The build links raylib statically. Run `./Studio --check` to validate the bundled character without opening a window. Preview and interactive modes need a desktop session. In the PowerShell examples below, use `./Studio` in place of `.\Studio.exe` on macOS.
 
 Build from the repository root in PowerShell on **Windows x64**. The tested toolchain uses [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24), LLVM 22 with Clang and LLD, Visual Studio 2022 Build Tools with C++ and the Windows SDK. The editor uses OpenGL 3.3, Segoe UI and a 1360 × 900 window.
 
@@ -34,13 +41,13 @@ Build from the repository root in PowerShell on **Windows x64**. The tested tool
 .\Studio.exe
 ```
 
-The first build downloads [raylib 6.2](https://github.com/raysan5/raylib/releases/tag/6.2), verifies the archive's SHA-256 digest and caches it in `.deps`. The script checks, tests, lints and compiles the project. Close Studio before rebuilding.
+On either platform, the first build downloads [raylib 6.2](https://github.com/raysan5/raylib/releases/tag/6.2), verifies the archive's SHA-256 digest and caches it in `.deps`. The script checks, tests, lints and compiles the project. Close Studio before rebuilding.
 
 1. In **Body**, drag **crown** to reshape the helmet. Right-click the slider to reset it.
 2. Press **Tab** and **Enter** to play the three-second guard animation. Pause and drag a keyframe to change the timing.
 3. Press **O** to compare neighboring poses or **I** to drag a hand or foot. Press **S** in Pose to save your clip.
 
-Use [Open Sauron.cmd](Open%20Sauron.cmd) to resume the working clip. Running Studio without arguments always opens the bundled version.
+To resume the working clip, double-click `Open Sauron.command` in Finder or [Open Sauron.cmd](Open%20Sauron.cmd) on Windows. Running Studio without arguments always opens the bundled version.
 
 ## From recipe to render
 
@@ -62,7 +69,7 @@ Combine `-Cycles -Video` for the complete sample. Use `-Blender` to specify the 
 
 ## Codex and Claude Code
 
-After building Studio, install Node.js 20 or newer and run one command from the project root. Choose the client whose CLI is on your PATH.
+After building Studio, install Node.js 20 or newer and run one command from the project root in PowerShell. On macOS use PowerShell 7, for example `pwsh -File ./connect.ps1 Codex`. Choose the client whose CLI is on your PATH.
 
 | Client | Install the local plugin |
 | --- | --- |
@@ -115,7 +122,7 @@ Use `--character path/to/Name.forge` for your own design. This loads its starter
 
 ## Verification and releases
 
-Run `.\scripts\check-workshop.ps1` after building. It checks the example, parameter limits, pose round trips, OBJ output and the standalone recipes in the guides. Add `-Render` for GPU captures or `-VoiceTest` to exercise the Windows speech bridge. Tests use a temporary working directory.
+Run `.\scripts\check-workshop.ps1` on Windows or `pwsh -File ./scripts/check-workshop.ps1` on macOS after building. It checks the example, parameter limits, pose round trips, OBJ output and the standalone recipes in the guides. Add `-Render` for GPU captures or `-VoiceTest` to exercise the Windows speech bridge. Tests use a temporary working directory.
 
 For a source checkout, run `node scripts/check-layout.mjs` to check links, file casing and plugin metadata. See the [release guide](docs/guides/RELEASE.md) for local packaging, CI and the Windows archive.
 
