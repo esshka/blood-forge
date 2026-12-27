@@ -1,0 +1,28 @@
+namespace forge
+
+test "surface mounts follow a posed triangle after corrective skinning without stretching" {
+    let msg=""
+    let recipe="Forge/3\nname=Anchor\npart pin\nrod gold 0 0 0 0 0 3 0.5 0.25\nend\nattach pin chest at=4,-10,6 gap=1"
+    let .Some(d)=parse_design(recipe,mut msg) else {assert false
+        return}
+    let b=measure(d.body)
+    let m=actor_mesh(d,b,false)
+    assert m.bindings.len()==1
+    let pin=m.bindings[0]
+    let rest=m.points.clone()
+    let a=starter_motion(d)
+    a.keys[0].angles[3]=33
+    a.keys[0].angles[4]=24
+    let rig=skeleton(b,angle_frame(a))
+    deform(mut m,rest,mut rig)
+    let f=m.faces[pin.face_id]
+    let center=anchor_point(m.points,f,pin.bary)
+    let scale=b.height/17000.0
+    let start=m.points[pin.first]
+    assert std.f32.abs(dot3(sub(start,center),f.normal)-scale)<0.00001
+    for i in pin.first..pin.end {
+        assert std.f32.abs(length3(sub(start,m.points[i]))-length3(sub(rest[pin.first],rest[i])))<0.00001
+    }
+    assert parse_design(recipe.replace("attach pin","equip pin"),mut msg).is_none()
+    assert parse_design(recipe.replace("gap=1","gap=50"),mut msg).is_none()
+}

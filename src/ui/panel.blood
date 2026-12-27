@@ -1,0 +1,159 @@
+namespace forge
+
+priv const CANVAS:u32 = 0xffeee7e3
+priv const GRAPHITE:u32 = 0xff392b20
+priv const LABEL:u32 = 0xff7e6b5a
+priv const PANEL:u32 = 0xff291d16
+priv const ACCENT:u32 = 0xffc6e15a
+priv const BONE:u32 = 0xfff9f6f3
+
+priv fn font_chars() -> Vec<i32> {
+    let codes:Vec<i32> = []
+    for i in 32..127 { codes.push(i.to_i32()) }
+    codes.push(176)
+    codes
+}
+
+priv fn caption(font:Typeface,msg:str,x:i32,y:i32,size:f32,color:u32) needs { Ray,std.mem.Arena } fails { std.Malformed } {
+    let value=std.ffi.CStr.from_str(msg)?
+    Ray.label(font,value,Pixel{x:x.to_f32(),y:y.to_f32()},size,0.0,color)
+}
+
+priv fn button(font:Typeface,label:str,x:i32,y:i32,w:i32,h:i32,fg:u32,bg:u32) needs { Ray,std.mem.Arena } fails { std.Malformed } {
+    Ray.bar(x,y,w,h,bg)
+    if in_box(Ray.mouse_x(),Ray.mouse_y(),x,y,w,h) { Ray.bar(x,y,w,h,0x28ffffff) }
+    caption(font,label,x+14,y+(h-22)/2,22.0,fg)?
+}
+
+priv fn guide(font:Typeface,e:Editor) needs { Ray,std.mem.Arena } fails { std.Malformed } {
+    let step = 9.0/span(e)
+    let zero = view_center(e) + 100.0*aim_at(e).y*step
+    for i in 0..=40 {
+        let y = (zero - i.to_f32()*5.0*step).to_i32()
+        if y>76 && y<825 {
+            let wide:i32 = if i%4==0 {18} else {8}
+            Ray.bar(813,y,wide,1,0xffb5a292)
+            if i%4==0 { caption(font,"${i*5}",842,y-9,18.0,LABEL)? }
+        }
+    }
+    let mark = (zero - e.params[0].to_f32()*step).to_i32()
+    if mark>74 && mark<810 {
+        Ray.bar(788,mark,43,2,0xffb87927)
+        Ray.bar(871,mark-15,73,30,GRAPHITE)
+        caption(font,"${e.params[0]} cm",879,mark-11,20.0,BONE)?
+    }
+}
+
+priv fn screen(e:Editor,controls:Vec<Dial>,a:Motion,rig:Vec<Bone>,m:Mesh,regular:Typeface,bold:Typeface) needs { Ray,std.mem.Arena } fails { std.Malformed } {
+    if e.zoom<0.75 {
+        Ray.bar(0,64,164,772,0xf5eee7e3)
+        Ray.fade(164,64,102,772,0xf5eee7e3,0x00eee7e3)
+        Ray.fade(759,64,209,772,0x00eee7e3,0xf5eee7e3)
+    }
+    Ray.bar(0,0,1360,64,GRAPHITE)
+    for i in 0..3 {
+        let j=i.to_i32()
+        Ray.bar(30+8*j,26-4*j,5,16+4*j,ACCENT)
+    }
+    caption(bold,"BLOOD FORGE",70,16,28.0,BONE)?
+    Ray.bar(259,19,1,26,0xff6b5846)
+    if m.swatches.is_empty() {caption(regular,"Character Studio",282,18,24.0,0xffddcabb)?}
+    else {tab(bold,if e.physics {"XPBD    On      J"} else {"XPBD    Off      J"},284,12,208,40,e.physics)?}
+    tab(bold,"Body",526,12,89,40,!e.pose)?
+    tab(bold,"Pose",621,12,89,40,e.pose)?
+    tab(regular,"Skeleton    B",733,12,143,40,a.overlay)?
+    tab(regular,"Weights    V",883,12,137,40,e.weights)?
+    tab(bold,"IK      I",1027,12,105,40,e.ik && e.pose)?
+    button(bold,"Export OBJ      E",1152,12,180,40,GRAPHITE,ACCENT)?
+    caption(bold,e.actor,30,if e.pose {77} else {90},if e.actor.len()>9 {16.0} else if e.actor.len()>6 {23.0} else if e.pose {36.0} else {44.0},GRAPHITE)?
+    if !e.pose {caption(regular,if e.procedural {"Forge   /   03"} else if e.modular {"Forge   /   02"} else {"Ranger   /   01"},32,139,22.0,LABEL)?}
+    let labels:Vec<str> = ["Front","Side","Back","Mesh","Orbit","Hair","Face","Hand","Shoulders","Knees"]
+    let keys:Vec<str> = ["1","2","3","W","Space","H","F","4","5","6"]
+    for i in 0..10 {
+        let y = view_y(e,i)
+        let on = if i>=7 {e.focus==i-6} else if i==3 { e.wire } else if i==4 { e.spin } else if i==5 { e.hair } else if i==6 { e.focus==4 } else {
+            e.zoom==e.fit_zoom && !e.spin && std.f32.abs(e.yaw-i.to_f32()*1.5707963)<0.001 && e.pitch==0.0
+        }
+        button(regular,labels[i],30,y,132,view_h(e),if on {BONE} else {GRAPHITE},if on {GRAPHITE} else {0xaaffffff})?
+        caption(regular,keys[i],if i==4 {106} else {135},y+8,17.0,if on {ACCENT} else {LABEL})?
+    }
+    guide(regular,e)?
+    if e.pose {
+        caption(bold,"Pin feet    P",30,522,19.0,GRAPHITE)?
+        tab(regular,"L  7",30,547,64,35,a.pins[0].enabled)?
+        tab(regular,"R  8",99,547,64,35,a.pins[1].enabled)?
+    }
+    if e.weights {
+        let y=if e.pose {540} else {660}
+        let x=if e.pose {188} else {30}
+        caption(bold,"Influence",x,y,20.0,GRAPHITE)?
+        Ray.fade(x,y+28,64,9,0xff624339,0xffb8db37)
+        Ray.fade(x+64,y+28,64,9,0xffb8db37,0xff4170ff)
+        caption(regular,"0%             100%",x,y+42,18.0,GRAPHITE)?
+    }
+    if !m.panels.is_empty() && !e.pose && !e.weights {
+        button(regular,"Patterns  G",30,675,133,35,BONE,GRAPHITE)?
+    }
+    tab(regular,"Correctives   C",30,if e.pose {591} else {722},133,35,e.correct)?
+    caption(bold,"${m.points.len()}  vertices",30,771,19.0,GRAPHITE)?
+    caption(regular,"${m.faces.len()}  triangles",30,796,19.0,LABEL)?
+    Ray.bar(0,836,968,64,0xfffaf7f4)
+    if e.timer>0.0 { caption(bold,e.notice,30,854,23.0,GRAPHITE)? }
+    else if e.pose && a.residual>0.002 {caption(bold,"Reach limit    ${std.f32.round(a.residual*1000.0).to_i32()} mm short      Right-click a handle to release",30,854,21.0,GRAPHITE)?}
+    else if e.pose && e.ik {caption(regular,"Drag handles     Wheel   Depth     Shift + wheel   Swivel     Right-click   Release     Enter   Play",30,854,20.0,GRAPHITE)?}
+    else if !m.guides.is_empty() && !e.pose {caption(regular,"U   Hair view       H   Hair       Enter   Play / Pause       J   Physics       Tab   Pose       F5   Reload",30,854,21.0,GRAPHITE)?}
+    else if e.pose { caption(regular,"Tab   Body / Pose       Enter   Play       B   Bones       Right-click   Reset angle",30,854,22.0,GRAPHITE)? }
+    else if e.modular {caption(regular,"F5   Reload design       Left drag   Orbit       Right drag   Pan       Wheel   Zoom",30,854,22.0,GRAPHITE)?}
+    else { caption(regular,"Left drag   Orbit          Right drag   Pan          Wheel   Zoom          Space   Auto orbit",30,854,22.0,GRAPHITE)? }
+    if e.pose {
+        if e.line.onion {
+            for side in 0..2 {
+                let f=ghost_frame(e,a,side==1)
+                if f>=0.0 {
+                    let y=111+side.to_i32()*28
+                    Ray.dot(688,y,5.0,if side==0 {0xffd4791c} else {0xff2866ee})
+                    let label=if side==0 {"Prev"} else {"Next"}
+                    caption(bold,"$label   ${f.to_i32()}",702,y-11,19.0,GRAPHITE)?
+                }
+            }
+        }
+        dialogue_lane(e,a,m,regular,bold)?
+        draw_timeline(e,a,regular,bold)?
+    }
+    Ray.bar(968,64,392,836,PANEL)
+    if e.pose { pose_panel(e,a,rig,m.morph.live,regular,bold)? } else {
+    if !controls.is_empty() {
+        tab(bold,"Parameters",998,82,163,39,e.knobs)?
+        tab(regular,"Proportions",1166,82,164,39,!e.knobs)?
+    } else {
+        caption(bold,"Proportions",998,84,31.0,BONE)?
+        caption(regular,"Right-click to reset",1184,93,18.0,DIM)?
+    }
+    if e.knobs {draw_parameters(e,controls,regular,bold)?} else {
+    let names=titles()
+    let min=minima()
+    let max=maxima()
+    let ref=e.initial_body
+    for i in 0..names.len() {
+        let y=slider_y(i)
+        let n=e.params[i]
+        let dx=(n-min[i])*330/(max[i]-min[i])
+        let tick=(ref[i]-min[i])*330/(max[i]-min[i])
+        let unit=if i==0 {" cm"} else if i==10 {"°"} else {"%"}
+        let hot=e.drag==i.to_i32() || in_box(Ray.mouse_x(),Ray.mouse_y(),990,y-14,350,29)
+        caption(regular,names[i],999,y-36,22.0,if hot {ACCENT} else {BONE})?
+        caption(bold,"$n$unit",1265,y-36,21.0,if n==ref[i] {0xffcbb6aa} else {ACCENT})?
+        Ray.bar(1000,y-2,330,4,0xff564233)
+        Ray.bar(1000,y-2,dx,4,ACCENT)
+        Ray.bar(1000+tick,y-5,1,10,BONE)
+        Ray.dot(1000+dx,y,if hot {9.0} else {6.5},ACCENT)
+        Ray.dot(1000+dx,y,2.6,PANEL)
+    }
+    }
+    }
+    Ray.bar(998,786,332,1,RULE)
+    button(bold,"Save",998,805,119,43,GRAPHITE,ACCENT)?
+    button(regular,"Load",1125,805,114,43,BONE,RULE)?
+    button(regular,"Reset",1247,805,83,43,BONE,RULE)?
+    caption(regular,if e.pose {"S   Save clip       L   Load clip       R   Reset key"} else if e.knobs {"S   Save params     L   Load params     R   Reset"} else {"S   Save profile       L   Load profile       R   Reset"},999,862,17.0,DIM)?
+}

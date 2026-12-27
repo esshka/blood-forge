@@ -1,0 +1,73 @@
+namespace forge
+
+priv fn falloff(distance:f32,extent:f32) -> f32 {
+    let q=distance/extent
+    let t=std.f32.max(0.0,1.0-q*q)
+    t*t
+}
+
+// Evaluate anatomical landmarks in the rest profile so they travel with the joint.
+priv fn leg_section(mut m:Mesh,r:Section,y:f32,side:f32) -> Vec<u64> {
+    let result:Vec<u64>=[]
+    let patella=falloff(y-51.36,3.7)
+    let hollow=falloff(y-51.8,4.6)
+    let shin=falloff(y-34.5,15.8)
+    for i in 0..32 {
+        let a:f32=i.to_f32()*6.2831853/32.0
+        let x=std.f32.sin(a)
+        let z=std.f32.cos(a)
+        let outer=std.f32.max(0.0,side*x)
+        let inner=std.f32.max(0.0,-side*x)
+        let front=std.f32.max(0.0,z)
+        let back=std.f32.max(0.0,-z)
+        let calf=outer*falloff(y-40.8,9.7)+inner*falloff(y-38.6,8.6)
+        let ankle=outer*falloff(y-15.5,2.4)+inner*falloff(y-17.2,2.2)
+        let quad=inner*falloff(y-56.7,4.4)+outer*falloff(y-63.3,9.0)
+        let transverse=x*(r.w+0.20*calf+0.24*ankle+0.28*quad)
+        let depth=z*r.d+front*front*front*(0.68*patella+0.23*shin)
+            +back*back*(0.51*hollow-0.49*calf)+0.21*quad*front
+        result.push(m.points.len())
+        m.points.push(xyz(r.x+transverse,r.y,r.z+depth))
+    }
+    result
+}
+
+priv fn leg_panel(y:f32,ix:u64,side:u64) -> u64 {
+    let front=std.num.min(ix,31-ix)
+    if y<19.0 {return INK}
+    if y<21.0 {return BLUE}
+    if y<37.0 {return if front<=3 {PEARL} else {INK}}
+    if y>44.8 && y<55.7 && front<=3 {
+        if front==3 && (y>54.0 || y<48.0) {return NAVY}
+        if front==0 && y>49.0 && y<54.5 {return GLOVE}
+        return INK
+    }
+    if y>70.0 && y<=73.2 && side==1 {return INK}
+    if ix==6 && y<76.0 {return BLUE}
+    if ix>=7 && ix<=10 && y<78.0 {return INK}
+    NAVY
+}
+
+// Ease each thigh into its half of the pelvis instead of spanning the joint with
+// a single row of diagonal triangles. Shared arch vertices stay fixed.
+priv fn blend_hip(mut m:Mesh,leg:Vec<u64>,pelvis:Vec<u64>) {
+    let prev=leg.clone()
+    for j in 1..6 {
+        let t=j.to_f32()/6.0
+        let ring_ids:Vec<u64>=[]
+        for i in 0..32 {
+            let start=m.points[leg[i]]
+            let end=m.points[pelvis[i]]
+            let p=blend3(start,end,t*t*(3.0-2.0*t))
+            p.y=start.y+(end.y-start.y)*t
+            let a:f32=i.to_f32()*6.2831853/32.0
+            let back=std.f32.max(0.0,-std.f32.cos(a))
+            p.z-=0.88*back*back*4.0*t*(1.0-t)
+            ring_ids.push(m.points.len())
+            m.points.push(p)
+        }
+        connect(mut m,prev,ring_ids,NAVY)
+        prev=move ring_ids
+    }
+    connect(mut m,prev,pelvis,NAVY)
+}

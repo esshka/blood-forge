@@ -1,0 +1,269 @@
+namespace forge
+
+priv fn channel_list(a:Motion) -> Vec<u64> {
+    if a.group>=4 {
+        let first=FACE_START+8*(a.group-4)
+        let ids:Vec<u64>=[]
+        for i in 0..8 {ids.push(first+i)}
+        return ids
+    }
+    let k=10+35*a.side
+    if a.group==0 {return [0,1,2,3,4,5,6,7,8,9]}
+    if a.group==1 {return [k,k+1,k+2,k+3,k+4,k+5,k+6,k+7]}
+    if a.group==2 {return [k+8,k+9,k+10,k+11,k+12,k+13,k+14]}
+    let d=k+15+3*a.finger
+    [d,d+1,d+2,k+30+a.finger]
+}
+
+priv fn channel_names(group:u64) -> Vec<str> {
+    if group>=4 {
+        let all=shape_labels()
+        let labels:Vec<str>=[]
+        for i in 0..8 {labels.push(all[8*(group-4)+i].clone())}
+        return labels
+    }
+    if group==0 {return ["Heading","Pelvis tilt","Pelvis roll","Spine bend","Spine twist","Side bend","Neck","Head pitch","Head turn","Head tilt"]}
+    if group==1 {return ["Clavicle","Shoulder forward","Shoulder raise","Upper arm twist","Elbow bend","Forearm twist","Wrist flex","Wrist deviation"]}
+    if group==2 {return ["Hip forward","Hip out","Hip turn","Knee bend","Ankle flex","Ankle roll","Toes"]}
+    ["Base joint","Middle joint","Tip joint","Spread"]
+}
+
+priv fn controlled_bone(i:u64) -> u64 {
+    if i>=FACE_START {return HEAD}
+    if i<10 {
+        let core:[u64;10]=[1,1,1,2,3,2,4,5,5,5]
+        return core[i]
+    }
+    let base:u64=if i<45 {6} else {29}
+    let k=(i-10)%35
+    if k<15 {
+        let limb:[u64;15]=[0,1,1,1,2,2,3,3,19,19,19,20,21,21,22]
+        return base+limb[k]
+    }
+    if k>=30 {return base+4+(k-30)*3}
+    base+4+k-15
+}
+
+priv fn choose_bone(mut a:Motion,i:u64) {
+    a.selected=i
+    if i<6 {a.group=0
+        return}
+    a.side=if i<29 {0} else {1}
+    let local=(i-6)%23
+    if local<4 {a.group=1}
+    else if local>=19 {a.group=2}
+    else {
+        a.group=3
+        a.finger=(local-4)/3
+    }
+}
+
+priv fn row_pos(group:u64,i:u64) -> i32 {
+    if group>=4 {return 237+i.to_i32()*43}
+    if group==3 {return 295+i.to_i32()*54}
+    237+i.to_i32()*if group==0 {38} else {47}
+}
+
+priv fn control(mut a:Motion,x:i32,y:i32,pressed:bool,held:bool,reset:bool) {
+    if !held && !pressed {a.drag= -1}
+    let channels=channel_list(a)
+    for i in 0..channels.len() {
+        let id=channels[i]
+        let top=row_pos(a.group,i)
+        if in_box(x,y,989,top-25,350,37) {
+            if reset {set_channel(mut a,id,0)
+                return}
+            if pressed {
+                a.channel=id
+                a.selected=controlled_bone(id)
+                if y>=top-10 {a.drag=id.to_i32()}
+            }
+        }
+    }
+    if a.drag>=0 {
+        let id=a.drag.to_u64()
+        let (lo,hi)=limits(id)
+        let p=std.num.clamp(x-1000,0,330)
+        set_channel(mut a,id,lo+(p*(hi-lo)+165)/330)
+    }
+}
+
+priv fn pose_input(mut e:Editor,mut a:Motion,x:i32,y:i32,click:bool) needs { Ray,std.sys.Fs } {
+    control(mut a,x,y,click,Ray.mouse(0),Ray.press(1))
+    if click {
+        let step:i32=if e.facial {69} else {86}
+        let count:u64=if e.facial {5} else {4}
+        for i in 0..count {
+            if in_box(x,y,994+i.to_i32()*step,124,step-5,34) {
+                a.group=i
+                a.channel=channel_list(a)[0]
+                a.selected=controlled_bone(a.channel)
+                if i==4 {e.focus=4
+                    e.line.local=true
+                    e.pan=0.0
+                    e.zoom=0.205}
+            }
+        }
+        if a.group>=4 {
+            for i in 0..3 {
+                if in_box(x,y,994+i.to_i32()*115,168,110,32) {
+                    a.group=i+4
+                    a.channel=channel_list(a)[0]
+                }
+            }
+            for i in 0..8 {
+                if in_box(x,y,994+(i%4).to_i32()*86,565+(i/4).to_i32()*37,81,33) {
+                    let k=a.active
+                    a.keys[k].face=emotion_pose(i)
+                    select_key(mut a,k)
+                }
+            }
+        } else if a.group!=0 {
+            for i in 0..2 {
+                if in_box(x,y,994+i.to_i32()*94,168,88,32) {
+                    a.side=i
+                    a.selected=controlled_bone(channel_list(a)[0])
+                }
+            }
+            if in_box(x,y,1190,168,145,32) {a.mirror= !a.mirror}
+        }
+        if a.group==3 {
+            for i in 0..5 {
+                if in_box(x,y,994+i.to_i32()*69,213,65,34) {
+                    a.finger=i
+                    a.selected=controlled_bone(channel_list(a)[0])
+                }
+            }
+            for i in 0..3 {
+                if in_box(x,y,994+i.to_i32()*115,499,110,36) {
+                    let k=a.active
+                    for side in 0..2 {
+                        if a.mirror || side==a.side {grip(mut a.keys[k].angles,side,(i.to_i32()-1)*94)}
+                    }
+                    select_key(mut a,k)
+                }
+            }
+        }
+        for i in 0..4 {
+            if a.group<4 && in_box(x,y,994+i.to_i32()*86,602,81,36) {
+                let k=a.active
+                a.keys[k].angles=preset(i+1)
+                clear_targets(mut a,k)
+                select_key(mut a,k)
+            }
+        }
+    }
+    if Ray.key(82) || (click && in_box(x,y,1247,805,83,43)) {
+        let k=a.active
+        if a.group>=4 {
+            a.keys[k].face=zero_face()
+            notify_editor(mut e,"Reset expression on this key")
+        } else {
+            a.keys[k].angles=neutral()
+            clear_targets(mut a,k)
+            notify_editor(mut e,"Reset key angles and targets. Foot locks are clip-wide.")
+        }
+        select_key(mut a,k)
+    }
+    if Ray.key(83) || (click && in_box(x,y,998,805,119,43)) {
+        notify_editor(mut e,"Saved animation to ${e.actor}.pose")
+        std.sys.write_text("${e.actor}.pose",pack_motion(a)) catch {
+            std.sys.IoError { .. } => notify_editor(mut e,"Could not write ${e.actor}.pose")
+        }
+    }
+    if Ray.key(76) || (click && in_box(x,y,1125,805,114,43)) {
+        let text=std.sys.Fs.read_text("${e.actor}.pose") ?? ""
+        if parse_motion(text) is .Some(clip) {
+            let show=a.overlay
+            let group=a.group
+            let channel=a.channel
+            a=move clip
+            if group>=4 {a.group=group
+                a.channel=channel
+                a.selected=HEAD}
+            a.overlay=show
+            e.line.zoom=1.0
+            e.line.start=0.0
+            notify_editor(mut e,"Loaded animation from ${e.actor}.pose")
+        } else {notify_editor(mut e,"Missing or invalid ${e.actor}.pose")}
+    }
+}
+
+priv fn tab(font:Typeface,title:str,x:i32,y:i32,w:i32,h:i32,on:bool) needs { Ray,std.mem.Arena } fails { std.Malformed } {
+    Ray.bar(x,y,w,h,if on {ACCENT} else {RULE})
+    if in_box(Ray.mouse_x(),Ray.mouse_y(),x,y,w,h) { Ray.bar(x,y,w,h,0x24ffffff) }
+    caption(font,title,x+9,y+(h-20)/2,20.0,if on {GRAPHITE} else {BONE})?
+}
+
+priv fn pose_panel(e:Editor,a:Motion,rig:Vec<Bone>,live:Performance,regular:Typeface,bold:Typeface) needs { Ray,std.mem.Arena } fails { std.Malformed } {
+    caption(bold,"Pose editor",994,78,31.0,BONE)?
+    let slot=a.side+if a.group==2 {2} else {0}
+    let id=effector(slot)
+    let pin=locked(a,slot)
+    let active=pin || goal_at(a,slot,rig[id].pivot).enabled
+    if active && (a.group==1 || a.group==2) {
+        let u=unit(sub(rig[id-1].pivot,rig[id-2].pivot))
+        let v=unit(sub(rig[id].pivot,rig[id-1].pivot))
+        let bend=std.f32.round(57.29578*std.f32.atan2(length3(cross(u,v)),dot3(u,v))).to_i32()
+        let label=if a.group==1 {"IK elbow"} else if pin {"Pin knee"} else {"IK knee"}
+        caption(bold,"$label   $bend°",1192,86,19.0,ACCENT)?
+    } else if a.group>=4 {
+        tab(regular,"Apply cues",1195,78,140,34,false)?
+    } else {caption(regular,"52 bones",1256,86,19.0,DIM)?}
+    let groups:Vec<str>=["Body","Arm","Leg","Hand","Face"]
+    let presets:Vec<str>=["Wave","Guard","Stride","Squat"]
+    let step:i32=if e.facial {69} else {86}
+    let count:u64=if e.facial {5} else {4}
+    for i in 0..count {
+        let x=994+i.to_i32()*step
+        tab(bold,groups[i],x,124,step-5,34,a.group==i || (i==4 && a.group>4))?
+    }
+    if a.group<4 {
+        for i in 0..4 {tab(regular,presets[i],994+i.to_i32()*86,602,81,36,false)?}
+    }
+    if a.group>=4 {
+        let pages:Vec<str>=["Eyes","Brows","Mouth"]
+        for i in 0..3 {tab(regular,pages[i],994+i.to_i32()*115,168,110,32,a.group==4+i)?}
+        let names:Vec<str>=["Neutral","Happy","Sad","Angry","Awe","Laugh","Worry","Wink"]
+        for i in 0..8 {tab(regular,names[i],994+(i%4).to_i32()*86,565+(i/4).to_i32()*37,81,33,false)?}
+    } else if a.group!=0 {
+        tab(regular,"Left",994,168,88,32,a.side==0)?
+        tab(regular,"Right",1088,168,88,32,a.side==1)?
+        tab(regular,"Mirror edits",1190,168,145,32,a.mirror)?
+    } else {caption(regular,"Root, torso and head",995,171,20.0,DIM)?}
+    if a.group==3 {
+        let digits:Vec<str>=["Index","Middle","Ring","Little","Thumb"]
+        for i in 0..5 {tab(regular,digits[i],994+i.to_i32()*69,213,65,34,a.finger==i)?}
+        caption(regular,"Whole hand",994,467,19.0,DIM)?
+        let grips:Vec<str>=["Open","Relax","Fist"]
+        for i in 0..3 {tab(bold,grips[i],994+i.to_i32()*115,499,110,36,false)?}
+    }
+    let channels=channel_list(a)
+    let labels=channel_names(a.group)
+    let frame=if a.group>=4 {face_frame(a)} else {angle_frame(a)}
+    for i in 0..channels.len() {
+        let id=channels[i]
+        let (lo,hi)=limits(id)
+        let value=std.f32.round(frame[if id>=FACE_START {id-FACE_START} else {id}]).to_i32()
+        let x=1000+330*(value-lo)/(hi-lo)
+        let y=row_pos(a.group,i)
+        let selected=id==selected_channel(a)
+        let label=if active && (a.group==1 || a.group==2) {"FK   ${labels[i]}"} else {labels[i].clone()}
+        caption(regular,label,998,y-25,20.0,if selected {ACCENT} else {BONE})?
+        caption(bold,if id>=FACE_START {"$value%"} else {"$value°"},1275,y-25,19.0,if value==0 {DIM} else {ACCENT})?
+        Ray.bar(1000,y,330,3,RULE)
+        Ray.bar(1000,y,x-1000,3,ACCENT)
+        Ray.bar(1000-330*lo/(hi-lo),y-4,1,10,BONE)
+        Ray.dot(x,y+1,if a.drag==id.to_i32() {8.0} else {5.5},ACCENT)
+        if id>=FACE_START && live.weights.len()>FACE_COUNT {
+            let actual=std.f32.round(live.weights[id-FACE_START]).to_i32()
+            if actual!=value {
+                let pos=1000+330*(actual-lo)/(hi-lo)
+                diamond(pos,y+1,5,AMBER)
+                caption(regular,"$actual%",1207,y-25,18.0,AMBER)?
+            }
+        }
+    }
+    Ray.bar(994,648,341,1,RULE)
+    timeline_options(e,a,regular,bold)?
+}

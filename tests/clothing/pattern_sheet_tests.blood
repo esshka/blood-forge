@@ -1,0 +1,22 @@
+namespace forge
+
+test "SVG widths include the seam, scale with height and remain independent of animation" {
+    let msg=""
+    let .Some(d)=parse_design("Forge/3\nname=Yuki\npart robe\npattern skirt cloth\nprofile 0 0 52 9\nfolds 10 0 2 0\nend\nend\nwear robe",mut msg) else {assert false
+        return}
+    let b=measure(d.body)
+    let m=actor_mesh(d,b,true)
+    let rest=m.points.clone()
+    let flat=develop(rest,m.panels[0])
+    let before=pattern_svg(d,m,rest)
+    assert before.contains("id='piece-1'") && before.contains("stroke-dasharray")
+    let a=starter_motion(d)
+    a.keys[0].angles[18]=45
+    let rig=skeleton(b,angle_frame(a))
+    deform(mut m,rest,mut rig)
+    assert before==pattern_svg(d,m,rest)
+    d.body[0]=187
+    let tall=actor_mesh(d,measure(d.body),true)
+    let next=develop(tall.points,tall.panels[0])
+    assert std.f32.abs(next.width/flat.width-1.1)<0.0001
+}

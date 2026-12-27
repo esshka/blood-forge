@@ -1,0 +1,30 @@
+namespace forge
+
+test "concave extrusion, chamfers and curved variable-radius sweeps have closed outward skins" {
+    let profile:Vec<Point>=[xyz(0.0,0.0,0.0),xyz(4.0,0.0,0.0),xyz(4.0,4.0,0.0),xyz(2.0,2.0,0.0),xyz(0.0,4.0,0.0)]
+    let m=prism(profile,2.0,0.0,0,GILT)?
+    assert closed_surface(m) && std.f32.abs(mesh_volume(m)-24.0)<0.001
+    let soft=prism(profile,2.0,0.25,3,GILT)?
+    assert closed_surface(soft) && mesh_volume(soft)<24.0 && mesh_volume(soft)>20.0
+    let tube=path_tube([10.0,0.0,0.0,0.0,1.0,0.0,6.0,0.0,1.2,1.0,10.0,4.0,0.7,4.0,12.0,9.0,0.2],GILT)?
+    assert closed_surface(tube) && mesh_volume(tube)>0.0
+}
+
+test "mirror reflects a whole block about the rotated local plane with corrected winding" {
+    let msg=""
+    let .Some(d)=parse_design("Forge/3\nname=Mirror\npart pair\ntranslate 2 0 0\nrotate z 90\nmirror x\nbevel 0.35 3\nbox gold 5 0 0 2 2 1\nend\nend\nend\nend\nend\nequip pair chest",mut msg) else {
+        assert false
+        return
+    }
+    let pieces=d.plan.library[0].shapes
+    assert pieces.len()==2
+    let a=empty_mesh()
+    let b=empty_mesh()
+    build_shape(mut a,pieces[0],GILT)
+    build_shape(mut b,pieces[1],GILT)
+    assert closed_surface(a) && closed_surface(b) && mesh_volume(a)>0.0 && mesh_volume(b)>0.0
+    for i in 0..a.points.len() {
+        assert std.f32.abs(a.points[i].y+b.points[i].y)<0.0001
+        assert std.f32.abs(a.points[i].x-b.points[i].x)<0.0001
+    }
+}

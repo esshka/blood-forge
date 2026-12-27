@@ -1,0 +1,201 @@
+namespace forge
+
+@derive(Copy)
+priv struct FaceDelta { index:u64, shape:u64, delta:Point }
+
+priv struct MorphSet {
+    speech:Dialogue, live:Performance, eye:Point,
+    first:u64, scale:f32, shell:u64, makeup:u64, profile:Vec<Section>, base:Vec<Point>, deltas:Vec<FaceDelta>
+}
+
+priv fn empty_morphs() -> MorphSet {
+    MorphSet{speech:dialogue(),live:empty_performance(),eye:xyz(0.0,0.0,0.0),first:0,scale:1.0,shell:0,makeup:0,profile:[],base:[],deltas:[]}
+}
+
+priv fn facial_trait(w:Wardrobe,key:str,default_value:f32) -> f32 {
+    w.face.traits.get(key) ?? default_value
+}
+
+priv fn feature_paint(w:Wardrobe,key:str,fallback:u64) -> u64 {
+    let name=w.face.paints.get(key) ?? ""
+    if name.is_empty() {fallback} else {lookup_id(w.paints,name)}
+}
+
+priv fn skull_ratios(w:Wardrobe) -> Point {
+    xyz(facial_trait(w,"skull.width",1.0),facial_trait(w,"skull.height",1.0),facial_trait(w,"skull.depth",1.0))
+}
+
+// Scale the roots and temples with the head. Release the adjustment below
+// the chin so long locks keep their authored length and shoulder clearance.
+priv fn fit_head_point(p:Point,ratios:Point) -> Point {
+    blend3(p,xyz(p.x*ratios.x,p.y*ratios.y,p.z*ratios.z),ramp(p.y,-4.0,6.0))
+}
+
+priv fn head_profile(w:Wardrobe) -> Vec<Section> {
+    let width=facial_trait(w,"skull.width",1.0)
+    let depth=facial_trait(w,"skull.depth",1.0)
+    let height=facial_trait(w,"skull.height",1.0)
+    let jaw=facial_trait(w,"skull.jaw",w.features[2].to_f32()*0.01)
+    let chin=facial_trait(w,"skull.chin",1.0)
+    let cheek=facial_trait(w,"skull.cheeks",1.0)
+    let rows:Vec<Section>=[
+        sec(0.0,0.0,6.64,1.35*chin,1.45),
+        sec(0.0,1.1,5.11,3.92*chin,3.41),
+        sec(0.0,3.31,2.62,6.88*jaw,6.65),
+        sec(0.0,5.9,0.93,8.45*(0.6+0.4*jaw),9.10),
+        sec(0.0,7.4,0.04,9.06*cheek,10.2),
+        sec(0.0,9.0,-0.32,9.28,10.6),
+        sec(0.0,11.39,-0.32,9.28,10.6),
+        sec(0.0,15.35,-1.14,9.60,10.68),
+        sec(0.0,19.4,-1.38,7.94,9.2),
+        sec(0.0,22.1,-1.53,4.78,5.75),
+        sec(0.0,23.4,-1.71,2.28,2.95),
+        sec(0.0,23.65,-1.78,0.41,0.69)
+    ]
+    for r in mut rows {
+        r.w*=width
+        r.y*=height
+        r.z*=depth
+        r.d*=depth
+    }
+    rows
+}
+
+// An evenly spaced lookup keeps the facial details on the same curved
+// surface as the skull even when gaze, brows and lip corners move together.
+priv fn depth_profile(rows:Vec<Section>) -> Vec<Section> {
+    let profile:Vec<Section>=[]
+    for i in 0..=320 {profile.push(fitted(rows,i.to_f32()*0.05,0.0))}
+    profile
+}
+
+priv fn wrap_face(p:Point,profile:Vec<Section>) -> Point {
+    let u=std.num.clamp(p.y*20.0,0.0,319.99)
+    let i=u.to_u64()
+    let t=u-i.to_f32()
+    let a=profile[i]
+    let b=profile[i+1]
+    let w=a.w+(b.w-a.w)*t
+    let d=a.d+(b.d-a.d)*t
+    let z=a.z+(b.z-a.z)*t
+    let x=p.x/w
+    xyz(p.x,p.y,p.z+z+d*std.f32.sqrt(std.f32.max(0.015,1.0-x*x)))
+}
+
+// Curved covers need intermediate rows so their chords cannot sink into
+// an iris when the lids meet. Seal each end with a strip of small quads.
+priv fn face_strip(mut m:Mesh,lower:Vec<Point>,upper:Vec<Point>,paint:u64) {
+    let start=m.points.len()
+    let steps:u64=if paint==SKIN {6} else {1}
+    let stride=(steps+1)*2
+    for i in 0..lower.len() {
+        for j in 0..stride {
+            let k=if j<=steps {j} else {stride-1-j}
+            let p=blend3(lower[i],upper[i],k.to_f32()/steps.to_f32())
+            if j>steps {p.z-=0.014}
+            m.points.push(p)
+        }
+        if i==0 {continue}
+        let prior=start+(i-1)*stride
+        for j in 0..stride {
+            let p=prior+j
+            let q=prior+(j+1)%stride
+            face(mut m,p,p+stride,q+stride,paint)
+            face(mut m,p,q+stride,q,paint)
+        }
+    }
+    let last=m.points.len()-stride
+    for j in 0..steps {
+        let k=stride-1-j
+        face(mut m,start+j,start+j+1,start+k-1,paint)
+        face(mut m,start+j,start+k-1,start+k,paint)
+        face(mut m,last+j,last+k-1,last+j+1,paint)
+        face(mut m,last+j,last+k,last+k-1,paint)
+    }
+}
+
+priv fn sculpt_nose(mut m:Mesh,w:Wardrobe) {
+    let height=facial_trait(w,"skull.height",1.0)
+    let level=6.1*height+facial_trait(w,"nose.level",0.0)
+    let width=facial_trait(w,"nose.width",1.0)
+    let depth=facial_trait(w,"nose.depth",w.features[3].to_f32()*0.01)
+    let bridge=facial_trait(w,"nose.bridge",1.0)
+    sweep(mut m,[sec(0.0,level-0.44,-0.02,0.18*width,0.18),
+        sec(0.0,level-0.19,0.12*depth,0.49*width,0.46*depth),
+        sec(0.0,level+0.09,0.24*depth,0.39*width,0.65*depth),
+        sec(0.0,level+0.28+0.45*bridge,0.11*depth,0.27*width,0.31*depth),
+        sec(0.0,level+0.38+1.54*bridge,-0.12,0.24*width,0.14)],16,3,SKIN)
+    for s in [-1.0f32,1.0] {
+        oval(mut m,xyz(s*0.3*width,level-0.18,0.50*depth),xyz(0.10*width,0.043,0.045),s*0.28,INNER)
+    }
+}
+
+// Blend in local surface coordinates before conforming to the skull. This
+// keeps a sliding iris in front of the sclera and behind both eyelids.
+priv fn make_portrait(w:Wardrobe) -> Mesh {
+    let m=empty_mesh()
+    let rows=head_profile(w)
+    sweep(mut m,rows,64,5,SKIN)
+    let shell=m.points.len()
+    let profile=depth_profile(rows)
+    sculpt_nose(mut m,w)
+    let count=if w.face.dialogue.cues.is_empty() {FACE_COUNT} else {FACE_COUNT+4}
+    let neutral=expression_mesh(w,Vec.filled<f32>(count,0.0))
+    let start=m.points.len()
+    attach(mut m,neutral,xyz(0.0,0.0,0.0),1.0,0.0)
+    let deltas:Vec<FaceDelta>=[]
+    for id in 0..count {
+        let v=Vec.filled<f32>(count,0.0)
+        v[id]=1.0
+        let target=expression_mesh(w,v)
+        assert neutral.points.len()==target.points.len()
+        for j in 0..neutral.points.len() {
+            let delta=sub(target.points[j],neutral.points[j])
+            if dot3(delta,delta)>0.000000001 {deltas.push(FaceDelta{index:start+j,shape:id,delta})}
+        }
+    }
+    for i in 0..shell {
+        let p=m.points[i]
+        let cheek=(1.0-ramp(std.f32.abs(p.y-6.65),0.0,2.15))*ramp(p.z,4.5,7.5)*ramp(std.f32.abs(p.x),1.5,4.0)
+        if cheek>0.0 {
+            let side:u64=if p.x>0.0 {0} else {1}
+            deltas.push(FaceDelta{index:i,shape:14+side,delta:xyz(0.0,0.14*cheek,0.11*cheek)})
+        }
+        let jaw=1.0-ramp(p.y,0.6,6.0)
+        if jaw>0.0 {deltas.push(FaceDelta{index:i,shape:20,delta:xyz(0.0,-0.57*jaw,-0.09*jaw)})}
+    }
+    let base=m.points.clone()
+    for i in shell..m.points.len() {m.points[i]=wrap_face(base[i],profile)}
+    m.morph=MorphSet{speech:dialogue(),live:empty_performance(),eye:xyz(0.0,0.0,0.0),first:0,scale:1.0,shell,makeup:start,profile:move profile,base:move base,deltas:move deltas}
+    m.morph.speech=w.face.dialogue.clone()
+    m
+}
+
+priv fn empty_performance() -> Performance {
+    Performance{weights:[],mouth:quiet_mouth(),blink:0.0}
+}
+
+priv fn pose_expression(mut m:Mesh,rig:Vec<Bone>,a:Motion,enabled:bool) {
+    if m.morph.base.is_empty() {return}
+    let pose=performance(m.morph.speech,rig,m.morph.eye,a,enabled)
+    let weights=Vec.filled<f32>(FACE_COUNT+4,0.0)
+    for i in 0..pose.weights.len() {weights[i]=pose.weights[i]*0.01}
+    m.morph.live=move pose
+    for i in 0..2 {
+        let open=1.0-weights[i]
+        weights[2+i]*=open
+        weights[4+i]*=open
+    }
+    let points=m.morph.base.clone()
+    for change in m.morph.deltas {
+        let value=weights[change.shape]
+        if value!=0.0 {points[change.index]=plus(points[change.index],times(change.delta,value))}
+    }
+    for i in 0..points.len() {
+        let p=points[i]
+        let delta=if i<m.morph.shell {sub(p,m.morph.base[i])}
+            else {sub(wrap_face(p,m.morph.profile),wrap_face(m.morph.base[i],m.morph.profile))}
+        let j=m.morph.first+i
+        m.points[j]=plus(m.points[j],rotate(rig[HEAD].rotation,times(delta,m.morph.scale)))
+    }
+}

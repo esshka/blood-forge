@@ -1,0 +1,55 @@
+namespace forge
+
+// Sample the actual triangulated outer sheet. An ornament keeps a rigid local
+// frame even on a pleat and follows the same barycentric anchor during playback.
+priv fn sew_motif(mut m:Mesh,mark:Embroidery,cell:u64,x:f32,y:f32) {
+    let id=if x>=y {cell} else {cell+1}
+    let w=if x>=y {xyz(1.0-x,x-y,y)} else {xyz(1.0-y,x,y-x)}
+    let f=m.faces[id]
+    let pos=anchor_point(m.points,f,w)
+    let outward=f.normal
+    let across=unit(sub(m.points[m.faces[cell].b],m.points[f.a]))
+    let up=unit(cross(outward,across))
+    let n:u64=if mark.motif==0 {4} else if mark.motif==1 {8} else {12}
+    let first=m.points.len()
+    let radius=mark.width*0.5
+    let height=std.f32.min(0.56,0.12+radius*0.17)
+    m.points.push(plus(pos,times(outward,height)))
+    m.points.push(sub(pos,times(outward,0.06)))
+    for i in 0..n {
+        let t=6.2831853*i.to_f32()/n.to_f32()
+        let size=if mark.motif==1 && i%2==1 {0.39*radius} else {radius}
+        let a=std.f32.sin(t)
+        let wide=if mark.motif==2 {a*(0.46+0.23*a*a)} else {a}
+        let tall=if mark.motif==3 {1.0} else if mark.motif==2 {1.84} else {1.38}
+        let v=plus(times(across,size*wide),times(up,size*tall*std.f32.cos(t)))
+        m.points.push(plus(plus(pos,times(outward,0.08)),v))
+    }
+    for i in 0..n {
+        let a=first+2+i
+        let b=first+2+(i+1)%n
+        face(mut m,first,b,a,mark.paint)
+        face(mut m,first+1,a,b,mark.paint)
+    }
+    m.bindings.push(Binding{face_id:id,bary:w,first,end:m.points.len()})
+    let joint=m.weights[f.a]
+    bind_to(mut m,joint.joint,joint.weight)
+    m.ornaments+=1
+}
+
+priv fn embroider(mut m:Mesh,p:Pattern,piece:Piece,levels:Vec<f32>,cells:Vec<u64>) {
+    for mark in p.motifs {
+        if mark.position<piece.low || mark.position>piece.high {continue}
+        let j:u64=0
+        while j+2<levels.len() && (mark.position-levels[j])*(mark.position-levels[j+1])>0.0 {j+=1}
+        let y=std.num.clamp((mark.position-levels[j])/(levels[j+1]-levels[j]),0.0,1.0)
+        for i in 0..mark.count {
+            let u=(i.to_f32()+0.5)/mark.count.to_f32()
+            if u<piece.start || u>piece.stop {continue}
+            let q=(u-piece.start)/(piece.stop-piece.start)*piece.columns.to_f32()
+            let col=std.num.min(piece.columns-1,q.to_u64())
+            let x=std.num.clamp(q-col.to_f32(),0.0,1.0)
+            sew_motif(mut m,mark,cells[j*piece.columns+col],x,y)
+        }
+    }
+}

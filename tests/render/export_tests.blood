@@ -1,0 +1,8 @@
+namespace forge
+
+test "OBJ uses one based references and a companion palette" {
+    let m = empty_mesh()
+    loft(mut m, xyz(0.0,0.0,0.0), [ring(0.0,1.0,1.0),ring(1.0,1.0,1.0)], 4, false, 0.0, 2)
+    assert obj(m,"Test").contains("usemtl paint2\nf 1//1 2//2 6//6")
+    assert materials(fabric()).contains("newmtl paint2")
+}

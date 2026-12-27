@@ -1,0 +1,39 @@
+namespace forge
+
+test "radial instances preserve transform order, scale and local scope" {
+    let env=program()
+    let text="part tooth(h=3)\nscale 1.5\ncrystal gold 2 h\nend\nend\npart crown(r,n=4)\nlet h=2\nrepeat i in 0..n\nrotate y (360*i/n)\ntranslate 0 0 r\nemit tooth(h)\nend\nend\nset h = h+1\nend\ngem jewel 0 0 0 1 h\nend"
+    let p:u64=0
+    define_component(text.lines(),"kit",mut p,mut env)?
+    p+=1
+    define_component(text.lines(),"kit",mut p,mut env)?
+    let args=bind_args(signature("crown(12)")?,env.parts[1],[],env.funcs)?
+    let budget:u64=5000
+    let part=instantiate(env,1,args,role_names(),mut budget)?
+    assert part.shapes.len()==5 && part.shapes[4].values[4]==6.0
+    let m=empty_mesh()
+    for i in 0..4 {
+        let start=m.points.len()
+        build_shape(mut m,part.shapes[i],std.u64.MAX)
+        let center=xyz(0.0,0.0,0.0)
+        for j in start..m.points.len() {center=plus(center,m.points[j])}
+        center=times(center,1.0/(m.points.len()-start).to_f32())
+        let angle=i.to_f32()*1.57079633
+        assert std.f32.abs(center.x-12.0*std.f32.sin(angle))<0.001
+        assert std.f32.abs(center.z-12.0*std.f32.cos(angle))<0.001
+        assert std.f32.abs(m.points[start].y+1.5*(2.0+i.to_f32()))<0.001
+    }
+    assert !part.shapes[4].frame.changed
+}
+
+test "procedural limits cover empty loops, cumulative work and generated sizes" {
+    for body in ["repeat i in 0..257\nend","repeat i in 0..1.5\nend","scale 0\ncrystal gold 2 1\nend",
+        "repeat i in 0..240\nrepeat k in 0..240\nend\nend","if 1\ncrystal gold 0 2\nend"] {
+        let env=program()
+        let p:u64=0
+        define_component("part limited\n$body\ncrystal gold 2 2\nend".lines(),"test",mut p,mut env)?
+        let budget:u64=5000
+        let _=instantiate(env,0,[],role_names(),mut budget) catch {DslError{..} => {continue}}
+        assert false
+    }
+}

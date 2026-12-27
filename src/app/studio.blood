@@ -1,0 +1,421 @@
+namespace forge
+
+priv fn edit(path:str,mut d:Design,mut e:Editor,mut a:Motion,rig:Vec<Bone>,dx:i32,dy:i32) -> bool needs { Ray,std.sys.Fs } {
+    e.timer-=Ray.dt()
+    let x = Ray.mouse_x()
+    let y = Ray.mouse_y()
+    let click = Ray.press(0)
+    if click && speech_click(mut e,mut a,d.plan.face.dialogue,x,y) {return false}
+    if !e.pose && (e.facial || !d.plan.layers.is_empty()) && Ray.key(257) {
+        toggle_play(mut a)
+        return false
+    }
+    if e.pose && a.group>=4 && e.facial && click && in_box(x,y,1195,78,140,34) {
+        apply_expression_cues(mut e,mut a,d.plan.face)
+        return false
+    }
+    if timeline_input(mut e,mut a,rig,x,y,click) {return false}
+    if handle_input(mut e,mut a,rig,x,y,click) { return false }
+    if Ray.key(67) || (click && in_box(x,y,30,if e.pose {591} else {722},133,35)) {
+        e.correct= !e.correct
+        a.dirty=true
+        return false
+    }
+    if Ray.key(258) || (click && in_box(x,y,526,12,184,40)) {
+        e.pose=if click {x>=621} else {!e.pose}
+        e.drag= -1
+        a.drag= -1
+        a.playing=false
+    }
+    if Ray.key(66) || (click && in_box(x,y,733,12,143,40)) {a.overlay= !a.overlay}
+    if Ray.key(86) || (click && in_box(x,y,883,12,137,40)) {
+        e.weights= !e.weights
+        if e.weights {e.wire=false}
+    }
+    if click && a.overlay && in_box(x,y,165,64,803,772) && pick_joint(e,mut a,rig,x,y) {
+        e.pose=true
+        return false
+    }
+    if !e.pose && !d.plan.controls.is_empty() && (Ray.key(68) || (click && in_box(x,y,998,82,332,39))) {
+        e.knobs=if click {x<1164} else {!e.knobs}
+        e.drag= -1
+        return false
+    }
+    let changed=if e.pose || e.knobs {false} else {slider(mut e,x,y,click,Ray.mouse(0))}
+    if !Ray.mouse(0) {e.drag= -1}
+    update_view(mut e,x,y,dx,dy,click)
+    if e.pose {
+        let start=6+23*a.side
+        if Ray.key(52) || (click && in_box(x,y,30,view_y(e,7),132,view_h(e))) {choose_bone(mut a,start+4)}
+        if Ray.key(53) || (click && in_box(x,y,30,view_y(e,8),132,view_h(e))) {choose_bone(mut a,start+1)}
+        if Ray.key(54) || (click && in_box(x,y,30,view_y(e,9),132,view_h(e))) {choose_bone(mut a,start+20)}
+        if Ray.key(70) || (click && in_box(x,y,30,view_y(e,6),132,view_h(e))) {
+            choose_bone(mut a,HEAD)
+            if e.facial {a.group=4
+                e.line.local=true
+                a.channel=FACE_START
+                e.zoom=0.205}
+        }
+    }
+    if e.wire {e.weights=false}
+    if Ray.key(72) || (click && in_box(x,y,30,view_y(e,5),132,view_h(e))) {
+        e.hair = !e.hair
+        return true
+    }
+    if e.pose {
+        pose_input(mut e,mut a,x,y,click)
+        return false
+    }
+    if e.knobs {return parameter_input(path,mut e,mut d,x,y,click)}
+    if Ray.press(1) && reset_one(mut e,x,y) {return true}
+    if Ray.key(82) || (click && in_box(x,y,1247,805,83,43)) {
+        e.params=e.initial_body.clone()
+        reset_camera(mut e,0.18)
+        e.pitch=0.018
+        e.hair=true
+        e.wire=false
+        e.weights=false
+        return true
+    }
+    if Ray.key(83) || (click && in_box(x,y,998,805,119,43)) {
+        notify_editor(mut e,"Saved proportions to ${e.actor}.profile")
+        std.sys.write_text("${e.actor}.profile",pack_profile(e.params)) catch {
+            std.sys.IoError { .. } => notify_editor(mut e,"Could not write ${e.actor}.profile")
+        }
+    }
+    if Ray.key(76) || (click && in_box(x,y,1125,805,114,43)) {
+        let data = std.sys.Fs.read_text("${e.actor}.profile") ?? ""
+        if read_profile(data) is .Some(params) {
+            e.params=move params
+            notify_editor(mut e,"Loaded proportions from ${e.actor}.profile")
+            return true
+        }
+        notify_editor(mut e,"Missing or invalid ${e.actor}.profile")
+    }
+    changed
+}
+
+priv fn stage(e:Editor,controls:Vec<Dial>,a:Motion,rig:Vec<Bone>,m:Mesh,shading:Finish,regular:Typeface,bold:Typeface,before:Ghost,after:Ghost) needs { Ray,std.mem.Arena } fails { std.Malformed } {
+    Ray.begin_frame()
+    Ray.clear(CANVAS)
+    Ray.gradient(0,64,968,772,0xffe6dbd2,0xfff9f6f1)
+    Ray.scissor(0,64,968,if e.pose {572} else {772})
+    let zero = view_center(e)+aim_at(e).y*900.0/span(e)
+    if std.f32.abs(e.pitch)<0.16 {
+        Ray.line(214,zero.to_i32(),831,zero.to_i32(),0xffd4c5b9)
+    }
+    composite(before,e.line.alpha)
+    composite(after,e.line.alpha)
+    Ray.camera(studio_camera(e))
+    render_actor(m,shading,e.wire)
+    Ray.end_camera()
+    if a.overlay {skeleton_overlay(e,a,rig)}
+    if e.ik && e.pose {handles(e,a,rig)}
+    Ray.clip_end()
+    screen(e,controls,a,rig,m,regular,bold)?
+}
+
+priv fn studio(args:Vec<str>) -> u8 needs { Ray,std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if args.contains("--schema") {
+        std.sys.Stdio.write_out(design_schema())?
+        return 0
+    }
+    let bundled= !args.contains("--character")
+    let path=if bundled {"characters/Sauron.forge"} else {arg_value(args,"--character")}
+    let flags=check_flags(args)
+    if !flags.is_empty() {
+        std.sys.Stdio.write_out("$flags\n")?
+        return 2
+    }
+    if path.is_empty() {
+        std.sys.Stdio.write_out("Expected exactly one --character FILE.\n")?
+        return 2
+    }
+    let error=""
+    let .Some(data)=read_design(path,args,mut error) else {
+        std.sys.Stdio.write_out("Invalid character file $path ($error)\n")?
+        return 2
+    }
+    let d=move data
+    if args.contains("--face-view") && !d.plan.face.enabled {
+        std.sys.Stdio.write_out("--face-view requires a Forge/3 facial rig\n")?
+        return 2
+    }
+    let sequence=args.contains("--frames")
+    let preview=args.contains("--preview") || sequence
+    let e=new_editor()
+    let a=starter_motion(d)
+    e.actor=d.name.clone()
+    e.modular=d.plan.modular
+    e.procedural=d.plan.procedural
+    e.page=0
+    e.knobs= !d.plan.controls.is_empty()
+    e.initial_body=d.body.clone()
+    e.params=d.body.clone()
+    e.ik=args.contains("--ik")
+    e.line.onion=args.contains("--onion")
+    e.pose=e.line.onion || e.ik || args.contains("--timeline") || sequence
+    e.yaw= -0.21
+    e.zoom=1.054
+    if args.contains("--load") {
+        let .Some(p)=read_profile(std.sys.Fs.read_text("${e.actor}.profile") ?? "") else {
+            std.sys.Stdio.write_out("Missing or invalid ${e.actor}.profile\n")?
+            return 2
+        }
+        e.params=move p
+    }
+    if bundled || args.contains("--pose") {
+        let source=if args.contains("--pose") {"${e.actor}.pose"} else {"characters/Sauron.pose"}
+        let .Some(clip)=parse_motion(std.sys.Fs.read_text(source) ?? "") else {
+            std.sys.Stdio.write_out("Missing or invalid $source\n")?
+            return 2
+        }
+        a=move clip
+    }
+    if args.contains("--frame") {
+        let t=number(arg_value(args,"--frame"))
+        if t>a.duration {
+            std.sys.Stdio.write_out("Expected --frame 0..${a.duration}\n")?
+            return 2
+        }
+        seek(mut a,t.to_f32())
+    }
+    let m=actor_mesh(d,measure(e.params),e.hair)
+    let rest=m.points.clone()
+    e.dialogue= !args.contains("--no-dialogue")
+    e.muted=args.contains("--mute")
+    e.physics= !args.contains("--no-physics")
+    let sim=simulation(m,rest,d.plan.physics)
+    let rig=skeleton(measure(e.params),angle_frame(a))
+    a.residual=solve_contacts(m.weights,rest,mut rig,a)
+    if args.contains("--joint") {
+        let error=author_pose(args,mut a,rig)
+        if !error.is_empty() {
+            std.sys.Stdio.write_out("$error\n")?
+            return 2
+        }
+        rig=skeleton(measure(e.params),angle_frame(a))
+        a.residual=solve_contacts(m.weights,rest,mut rig,a)
+    }
+    if args.contains("--blend") {
+        let error=author_blends(args,d,mut a,rig)
+        if !error.is_empty() {
+            std.sys.Stdio.write_out("$error\n")?
+            return 2
+        }
+        rig=skeleton(measure(e.params),angle_frame(a))
+        a.residual=solve_contacts(m.weights,rest,mut rig,a)
+    }
+    pose_cloth(mut sim,mut m,rest,rig,e,mut a)
+    if args.contains("--check") {
+        let ok=valid_actor(m,d.colors.len(),rig.len())
+        let report=actor_report(d,m,a,ok,sim,e.physics)
+        std.sys.Stdio.write_out(report)?
+        return if ok {0} else {3}
+    }
+    let animate=args.contains("--motion")
+    let sheet=animate || args.contains("--sheet") || args.contains("--turntable")
+    if args.contains("--patterns") {
+        if m.panels.is_empty() {
+            std.sys.Stdio.write_out("Use --patterns with a Forge/3 recipe containing wear.\n")?
+            return 2
+        }
+        write_patterns(d,m,rest)?
+        if !sheet && !preview && !args.contains("--export") && !args.contains("--snapshot") {return 0}
+    }
+    if args.contains("--snapshot") {
+        if d.plan.procedural {std.sys.write_text("${e.actor}.params",packed_params(d.plan))?}
+        std.sys.write_text("${e.actor}.profile",pack_profile(e.params))?
+        std.sys.write_text("${e.actor}.pose",pack_motion(a))?
+        if !preview && !args.contains("--export") && !sheet {return 0}
+    }
+    if args.contains("--export") {
+        save(m,d.colors,e.actor)?
+        if !preview && !sheet { return 0 }
+    }
+    frame_costume(mut e,m,true)
+    e.facial=d.plan.face.enabled
+    if args.contains("--hair-view") {inspect_groom(mut e,m)}
+    if args.contains("--face-view") {
+        e.zoom=0.205
+        e.pan=0.0
+        e.yaw= -0.15
+        e.focus=4
+        a.group=4
+        e.line.local=true
+        a.selected=HEAD
+        a.channel=FACE_START
+        if !d.plan.face.dialogue.cues.is_empty() {
+            a.group=6
+            a.channel=FACE_START+20
+            e.zoom=0.235
+        }
+    }
+    Ray.log_level(4)
+    if sheet {
+        provide {std.mem.Arena} {return gallery(e,d,mut m,rest,mut a,mut sim,args.contains("--turntable"),animate)?}
+    }
+    let shading=finish(m,d.colors)
+    if !preview && args.contains("--play") {
+        if e.focus!=5 || d.plan.layers.is_empty() {e.pose=true}
+        if !d.plan.face.dialogue.voice.is_empty() && !args.contains("--pose") {a.play_mode=2}
+        a.playing=true
+    }
+    if preview {Ray.flags(160)} else {Ray.flags(32)}
+    provide { std.mem.Arena } {
+        Ray.open(1360,900,std.ffi.CStr.from_str("Blood Forge  /  ${e.actor} Studio")?)
+    }
+    if !Ray.ready() {return 1}
+    defer Ray.close()
+    let player=silent_player()
+    defer close_player(player)
+    if !preview {
+        provide {std.mem.Arena} {
+            player=open_player(path,d.plan.face.dialogue.voice,mut e)?
+        }
+    }
+    let before=new_ghost()
+    let after=new_ghost()
+    defer Ray.drop_target(before.target)
+    defer Ray.drop_target(after.target)
+    let codes=font_chars()
+    let regular=Ray.load_font(c"C:/Windows/Fonts/segoeui.ttf",22,codes,codes.len().to_i32())
+    let bold=Ray.load_font(c"C:/Windows/Fonts/segoeuib.ttf",23,codes,codes.len().to_i32())
+    defer Ray.drop_font(regular)
+    defer Ray.drop_font(bold)
+    if !preview { Ray.fps(60) }
+    let mx=Ray.mouse_x()
+    let my=Ray.mouse_y()
+    let frames:u64=0
+    let display_weight:u64=0
+    let count:u64=if sequence {frame_count(a)} else {3}
+    while !Ray.closing() {
+        let x=Ray.mouse_x()
+        let y=Ray.mouse_y()
+        let was_live=e.dialogue
+        let rebuild=false
+        if sequence {
+            a.playing=true
+            a.direction=1.0
+            let t=capture_frame(a,frames)
+            seek(mut a,t)
+        } else if !preview {
+            if Ray.key(294) {
+                rebuild=reload_design(path,args,mut d,mut e,mut a)
+            } else {rebuild=edit(path,mut d,mut e,mut a,rig,x-mx,y-my)}
+            if a.playing { advance(mut a,Ray.dt())
+                reveal(mut e,a) }
+        }
+        if !preview && rebuild && (player.file!=d.plan.face.dialogue.voice || Ray.key(294)) {
+            close_player(player)
+            player=silent_player()
+            provide {std.mem.Arena} {
+                player=open_player(path,d.plan.face.dialogue.voice,mut e)?
+            }
+        }
+        if !preview && d.plan.face.dialogue.enabled {
+            if Ray.key(77) {e.muted= !e.muted}
+            if Ray.key(81) {
+                e.dialogue= !e.dialogue
+                before.frame= -1.0
+                after.frame= -1.0
+                a.dirty=true
+            }
+        }
+        let toggle= !preview && !m.swatches.is_empty() && (Ray.key(74) || (Ray.press(0) && in_box(x,y,284,12,208,40)))
+        if toggle {
+            e.physics= !e.physics
+            a.dirty=true
+            notify_editor(mut e,if e.physics {"XPBD enabled"} else {"Physics paused at the skinned shape"})
+        }
+        if rebuild {
+            m=actor_mesh(d,measure(e.params),e.hair)
+            rest=m.points.clone()
+            sim=simulation(m,rest,d.plan.physics)
+            a.dirty=true
+        }
+        let weight=if e.weights {a.selected} else {0}
+        let repaint=was_live!=e.dialogue || rebuild || toggle || (a.dirty && !a.playing)
+        if a.dirty {
+            rig=skeleton(measure(e.params),angle_frame(a))
+            a.residual=solve_contacts(m.weights,rest,mut rig,a)
+            pose_cloth(mut sim,mut m,rest,rig,e,mut a)
+        }
+        if rebuild {
+            e.facial=d.plan.face.enabled
+            if !e.facial && a.group>=4 {choose_bone(mut a,HEAD)}
+            frame_costume(mut e,m,false)
+            if e.focus==5 && e.hair {inspect_groom(mut e,m)}
+        }
+        if !preview && Ray.key(85) {
+            if e.focus==5 {reset_camera(mut e,0.0)}
+            else {inspect_groom(mut e,m)}
+        }
+        if a.dirty || weight!=display_weight {
+            shading=finish(m,d.colors)
+            if e.weights {weight_colors(mut shading,m,rig,weight)}
+            display_weight=weight
+            a.dirty=false
+        }
+        if e.grab.slot==4 {tracking(mut e,a,rig)}
+        ghost_pose(mut sim,mut before,e,mut a,m,rest,false,repaint)
+        ghost_pose(mut sim,mut after,e,mut a,m,rest,true,repaint)
+        mx=x
+        my=y
+        if !preview && !m.panels.is_empty() && (Ray.key(71) || (!e.pose && !e.weights && Ray.press(0) && in_box(x,y,30,675,133,35))) {
+            notify_editor(mut e,"Exported ${e.actor}-patterns.svg")
+            write_patterns(d,m,rest) catch {
+                std.sys.IoError { .. } => notify_editor(mut e,"Could not export patterns")
+            }
+        }
+        if !preview && (Ray.key(69) || (Ray.press(0) && in_box(x,y,1152,12,180,40))) {
+            a.playing=false
+            notify_editor(mut e,"Exported ${e.actor}.obj and ${e.actor}.mtl")
+            save(m,d.colors,e.actor) catch {
+                std.sys.IoError { .. } => notify_editor(mut e,"Could not export OBJ")
+            }
+        }
+        provide { std.mem.Arena } {
+            if !preview {sync_voice(mut player,a,e.muted,d.plan.face.dialogue.voice_fps)}
+            stage(e,d.plan.controls,a,rig,m,shading,regular,bold,before,after)?
+            // Capture the fully drawn back buffer before swapping. Reading it
+            // after EndDrawing returned a blank first frame on Windows.
+            if preview {Ray.flush()}
+            if preview && !sequence {
+                frames+=1
+                if frames==count {Ray.snap(std.ffi.CStr.from_str("${e.actor}-editor.png")?)}
+            } else if sequence {
+                Ray.snap(std.ffi.CStr.from_str("frame$frames.png")?)
+                frames+=1
+            }
+            Ray.end_frame()
+        }
+        if preview && frames>=count {break}
+    }
+    0
+}
+
+priv fn reload_design(path:str,args:Vec<str>,mut d:Design,mut e:Editor,mut a:Motion) -> bool needs {std.sys.Fs} {
+    let error=""
+    let .Some(fresh)=read_design(path,args,mut error) else {
+        notify_editor(mut e,"Reload failed ($error)")
+        return false
+    }
+    if fresh.name!=e.actor {
+        notify_editor(mut e,"Open a new session for a different name")
+        return false
+    }
+    d=move fresh
+    e.modular=d.plan.modular
+    e.procedural=d.plan.procedural
+    e.page=0
+    e.knobs= !d.plan.controls.is_empty()
+    e.params=d.body.clone()
+    e.initial_body=d.body.clone()
+    e.drag= -1
+    e.grab=idle_grab()
+    extend_dialogue(mut a,d.plan.face.dialogue)
+    a.playing=false
+    notify_editor(mut e,"Reloaded design and parts. Current clip kept.")
+    true
+}

@@ -1,0 +1,14 @@
+namespace forge
+
+test "projected elbow picks its correct side and hand camera follows the wrist" {
+    let e=new_editor()
+    let a=new_motion()
+    let rig=skeleton(measure(e.params),angle_frame(a))
+    let p=project(e,rig[31].pivot)
+    assert pick_joint(e,mut a,rig,p.x.to_i32(),p.y.to_i32())
+    assert a.group==1 && a.side==1 && a.selected==31
+    inspect_part(mut e,1)
+    tracking(mut e,a,rig)
+    let wrist=project(e,rig[32].tip)
+    assert wrist.x==495.0 && wrist.y==view_center(e)
+}

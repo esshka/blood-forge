@@ -1,0 +1,15 @@
+namespace forge
+
+priv fn vertex(p: Point) needs { Ray } { Ray.point(p.x,p.y,p.z) }
+
+priv fn edge(a: Point, b: Point) needs { Ray } {
+    vertex(a)
+    vertex(b)
+}
+
+priv fn shade(c: Rgb, value: f32) -> Rgb {
+    rgb((c.r.to_f32()*value).to_u8(),(c.g.to_f32()*value).to_u8(),(c.b.to_f32()*value).to_u8())
+}
+
+priv const DIM: u32 = 0xffb19d88
+priv const RULE: u32 = 0xff574032

@@ -1,0 +1,12 @@
+namespace forge
+
+test "loft has closed ends and outward normals" {
+    let m = empty_mesh()
+    loft(mut m, xyz(0.0,0.0,0.0), [ring(-1.0,1.0,1.0), ring(1.0,1.0,1.0)], 12, false, 0.0, 0)
+    assert m.points.len() == 24 && m.faces.len() == 44
+    for f in m.faces {
+        let p = m.points[f.a]
+        let n = f.normal
+        assert p.x*n.x + p.y*n.y + p.z*n.z > 0.9
+    }
+}

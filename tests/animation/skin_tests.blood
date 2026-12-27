@@ -1,0 +1,20 @@
+namespace forge
+
+test "skin weights cover the whole character and the bind pose round trips" {
+    let b=measure(defaults())
+    let m=avatar(b,true)
+    let rest=m.points.clone()
+    assert m.weights.len()==rest.len()
+    let used=Vec.filled<bool>(BONE_COUNT,false)
+    for mix in m.weights {
+        assert mix.weight>=0.0 && mix.weight<=1.0
+        if mix.weight>0.0 { used[mix.joint]=true }
+    }
+    for i in 1..BONE_COUNT { assert used[i] }
+    let rig=skeleton(b,Vec.filled<f32>(CHANNELS,0.0))
+    deform(mut m,rest,mut rig)
+    for i in 0..rest.len() {
+        let d=sub(rest[i],m.points[i])
+        assert std.f32.abs(d.x)+std.f32.abs(d.y)+std.f32.abs(d.z)<0.00001
+    }
+}

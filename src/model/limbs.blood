@@ -1,0 +1,56 @@
+namespace forge
+
+// The local Y axis follows the upper arm. Bake transforms and normals once per edit.
+priv fn attach(mut m:Mesh, part:Mesh, origin:Point, scale:f32, roll:f32) {
+    let start = m.points.len()
+    for tint in part.creases {
+        m.creases.push(Crease{vertex:start+tint.vertex,factor:tint.factor})
+    }
+    for piece in part.swatches {
+        let copy=piece
+        copy.first+=start
+        m.swatches.push(copy)
+    }
+    let c = std.f32.cos(roll)*scale
+    let s = std.f32.sin(roll)*scale
+    for guide in part.guides {
+        let copy=guide.clone()
+        copy.first+=start
+        for p in mut copy.axis {
+            p=xyz(origin.x+p.x*c-p.y*s,origin.y+p.x*s+p.y*c,origin.z+p.z*scale)
+        }
+        m.guides.push(move copy)
+    }
+    for p in part.points {
+        m.points.push(xyz(origin.x+p.x*c-p.y*s,origin.y+p.x*s+p.y*c,origin.z+p.z*scale))
+    }
+    for f in part.faces { face(mut m,start+f.a,start+f.b,start+f.c,f.paint) }
+}
+
+priv fn avatar(b:Body,hair:bool) -> Mesh {
+    let m = empty_mesh()
+    let hips = trunk_mesh(mut m,b)
+    lower_body(mut m,b,hips)
+    let belt = waist_y(b,0.144)
+    let w = 14.38*b.hips
+    let d = 9.89*b.hips
+    sweep(mut m,[sec(0.0,belt-1.98,0.51,w+1.0,d+0.54),sec(0.0,belt+2.0,0.81,w,d)],32,1,INK)
+    pod(mut m,xyz(0.0,belt,d+1.11),xyz(3.23,1.81,0.6),0.0,SLATE)
+    pod(mut m,xyz(0.0,belt,d+1.65),xyz(2.33,1.31,0.32),0.0,INK)
+    pod(mut m,xyz(0.0,belt,d+1.97),xyz(1.58,0.32,0.13),0.0,ICE)
+    let badge_y=waist_y(b,0.765)
+    bind_to(mut m,PELVIS,1.0)
+    let badge_z=1.86+10.32*b.chest
+    pod(mut m,xyz(0.0,badge_y,badge_z),xyz(1.62,2.43,0.54),0.0,INK)
+    pod(mut m,xyz(0.0,badge_y,badge_z+0.54),xyz(0.25,1.59,0.17),0.0,ICE)
+    pod(mut m,xyz(0.0,badge_y+0.55,badge_z+0.56),xyz(1.04,0.19,0.17),0.0,ICE)
+    bind_to(mut m,CHEST,1.0)
+    attach(mut m,portrait(hair),xyz(0.0,b.chin,0.0),b.head,0.0)
+    bind_to(mut m,HEAD,1.0)
+    let scale = b.height/17000.0
+    for p in mut m.points { p.x *= scale
+        p.y *= scale
+        p.z *= scale
+    }
+    m
+}

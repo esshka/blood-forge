@@ -1,0 +1,151 @@
+namespace forge
+
+priv fn body_barriers(b:Body,rig:Vec<Bone>) -> Vec<Barrier> {
+    let cm=b.height/17000.0
+    let hip=rig[PELVIS].pivot
+    let chest=rig[CHEST].pivot
+    let head=rig[HEAD]
+    let out:Vec<Barrier>=[
+        capsule(hip,rig[LUMBAR].pivot,cm*10.4*b.hips,cm*8.8*b.waist),
+        capsule(rig[LUMBAR].pivot,chest,cm*8.8*b.waist,cm*10.8*b.chest),
+        capsule(chest,rig[NECK].pivot,cm*10.8*b.chest,cm*7.7),
+        capsule(head.pivot,head.tip,cm*6.0*b.head,cm*8.9*b.head)
+    ]
+    for base in [6u64,29] {
+        let arm=rig[base+1]
+        let elbow=rig[base+2]
+        let wrist=rig[base+3]
+        let hip_joint=rig[base+19]
+        let knee=rig[base+20]
+        let foot=rig[base+21]
+        out.push(capsule(arm.pivot,elbow.pivot,5.3*cm*b.sleeves,3.8*cm))
+        out.push(capsule(elbow.pivot,wrist.pivot,4.0*cm,2.9*cm))
+        out.push(capsule(wrist.pivot,wrist.tip,3.0*cm,4.3*cm))
+        out.push(capsule(hip_joint.pivot,knee.pivot,9.6*cm*b.thighs,6.1*cm))
+        out.push(capsule(knee.pivot,foot.pivot,6.6*cm,4.6*cm))
+        out.push(capsule(foot.pivot,rig[base+22].tip,5.1*cm,4.0*cm))
+    }
+    out
+}
+
+// Re-evaluate only control vertices during fixed steps. The high-resolution
+// surface, lining, ornament bindings and normals are reconstructed once per draw.
+priv fn drive_cage(mut c:Cage,m:Mesh,rest:Vec<Point>,rig:Vec<Bone>,reset:bool) {
+    for i in 0..c.samples.len() {
+        let sample=c.samples[i]
+        let a=sample.first
+        let b=sample.second
+        let goal=if c.patch.kind==GUIDE_GRID {move_point(rig[HEAD],m.guides[c.patch.source].axis[a])}
+            else {skin_vertex(rest[a],m.weights[a],rig)}
+        if c.patch.kind==SKIRT_GRID {
+            let outer=a-c.patch.cols*c.patch.rows
+            goal=plus(goal,skirt_travel(rest[outer],goal,rig,m.panels[c.patch.source]))
+        } else if a!=b {
+            goal=blend3(goal,skin_vertex(rest[b],m.weights[b],rig),0.5)
+        }
+        if reset {c.net.nodes[i]=particle(goal,c.net.nodes[i].inv)}
+        else {c.net.nodes[i].goal=goal}
+    }
+}
+
+priv struct ClothFrame { offsets:Vec<Vec<Point>> }
+priv struct Simulation {
+    cages:Vec<Cage>, weather:Weather, count:u64, pinned:u64, constraints:u64,
+    feet:Vec<Point>, weights:Vec<Influence>, block:u64, history:Vec<ClothFrame>, stamp:str
+}
+
+priv fn simulation(m:Mesh,rest:Vec<Point>,config:Dynamics) -> Simulation {
+    let sim=Simulation{cages:[],weather:config.weather,count:0,pinned:0,constraints:0,
+        feet:[],weights:[],block:0,history:[],stamp:""}
+    if m.swatches.is_empty() {return sim}
+    for piece in m.swatches {
+        let cage=control_mesh(piece,rest,config.fabrics[piece.fabric],m.guides)
+        sim.count+=cage.net.nodes.len()
+        sim.constraints+=cage.net.links.len()
+        for node in cage.net.nodes {if node.inv==0.0 {sim.pinned+=1}}
+        sim.cages.push(move cage)
+    }
+    // solve_contacts needs exactly the samples read by sole_height.
+    for i in 0..rest.len() {
+        let joint=m.weights[i].joint
+        if joint==27 || joint==28 || joint==50 || joint==51 {
+            sim.feet.push(rest[i])
+            sim.weights.push(m.weights[i])
+        }
+    }
+    sim
+}
+
+priv fn tick_cloth(mut sim:Simulation,m:Mesh,rest:Vec<Point>,b:Body,mut a:Motion,time:f32,reset:bool) {
+    let w=sim.weather
+    let h=1.0/(60.0*w.substeps.to_f32())
+    for j in 0..w.substeps {
+        let seconds=time-(w.substeps-1-j).to_f32()*h
+        let u=seconds*a.fps.to_f32()/a.duration.to_f32()
+        a.time=if u<0.0 && a.play_mode==1 {u-std.f32.floor(u)} else {std.num.clamp(u,0.0,1.0)}
+        let rig=skeleton(b,angle_frame(a))
+        let _=solve_contacts(sim.weights,sim.feet,mut rig,a)
+        let bodies=body_barriers(b,rig)
+        for cage in mut sim.cages {
+            drive_cage(mut cage,m,rest,rig,reset && j==0)
+            let f=cage.fabric
+            step_fabric(mut cage.net,f,w,bodies,seconds,h)
+        }
+        if w.self_collision {separate_cloth(mut sim.cages,bodies)}
+        for cage in mut sim.cages {
+            let f=cage.fabric
+            update_velocity(mut cage.net,f,h)
+        }
+    }
+}
+
+priv fn snapshot_cloth(cages:Vec<Cage>) -> ClothFrame {
+    let frame=ClothFrame{offsets:[]}
+    for cage in cages {
+        let delta:Vec<Point>=[]
+        for p in cage.net.nodes {delta.push(sub(p.x,p.goal))}
+        frame.offsets.push(move delta)
+    }
+    frame
+}
+
+// The cache is bound to clip content, never to camera, play direction or wall
+// time. Store displacements only. Independent 10-second windows bound both
+// memory and replay cost on clips with millions of addressable frames.
+priv fn cloth_at(mut sim:Simulation,m:Mesh,rest:Vec<Point>,b:Body,mut a:Motion) -> u64 {
+    let tick=std.f32.round(cursor(a)*60.0/a.fps.to_f32()).to_u64()
+    let original=a.time
+    a.time=0.0
+    let key=pack_motion(a)
+    let block=tick/600*600
+    if block!=sim.block || key!=sim.stamp || sim.history.is_empty() {
+        sim.stamp=move key
+        sim.block=block
+        sim.history=[]
+        let warm:u64=if block==0 && a.play_mode!=1 {24} else {90}
+        for i in 0..warm {
+            let time=(block.to_f32()-(warm-i).to_f32())/60.0
+            tick_cloth(mut sim,m,rest,b,mut a,time,i==0)
+        }
+    }
+    while sim.history.len()<=tick-block {
+        let time=(block+sim.history.len()).to_f32()/60.0
+        tick_cloth(mut sim,m,rest,b,mut a,time,false)
+        let frame=snapshot_cloth(sim.cages)
+        sim.history.push(move frame)
+    }
+    a.time=original
+    tick-block
+}
+
+priv fn pose_cloth(mut sim:Simulation,mut m:Mesh,rest:Vec<Point>,rig:Vec<Bone>,e:Editor,mut a:Motion) {
+    skin_base(mut m,rest,rig,e.correct)
+    pose_expression(mut m,rig,a,e.dialogue)
+    if e.physics && !sim.cages.is_empty() {
+        let frame=cloth_at(mut sim,m,rest,measure(e.params),mut a)
+        for i in 0..sim.cages.len() {
+            deform_fabric(mut m,sim.cages[i],sim.history[frame].offsets[i],rig)
+        }
+    }
+    finish_skin(mut m,rest)
+}

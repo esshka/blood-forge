@@ -1,0 +1,196 @@
+namespace forge
+
+@derive(Copy)
+priv struct EyeShape {
+    x:f32, y:f32, width:f32, height:f32, slope:f32, side:f32
+}
+
+priv fn eye_shape(w:Wardrobe,i:u64) -> EyeShape {
+    let s:f32=if i==0 {1.0} else {-1.0}
+    let skull=facial_trait(w,"skull.width",1.0)
+    let x=3.72*skull*facial_trait(w,"eyes.spacing",w.features[1].to_f32()*0.01)
+    let y=9.08*facial_trait(w,"skull.height",1.0)+facial_trait(w,"eyes.level",0.0)
+    let size=w.features[0].to_f32()*0.01
+    let gaze=choice(w,"gaze")
+    let tilt=if gaze=="sharp" {9.0} else if gaze=="gentle" {-4.0} else {2.0}
+    let slope=s*std.f32.sin(facial_trait(w,"eyes.tilt",tilt)*0.017453293)
+    let width=std.f32.min(x-0.32,2.46*skull*facial_trait(w,"eyes.width",size))
+    let height=facial_trait(w,"eyes.height",size)*if gaze=="sharp" {1.03} else if gaze=="round" {1.36} else {1.19}
+    EyeShape{x:s*x,y,width,height,slope,side:s}
+}
+
+priv fn iris_mesh(mut m:Mesh,w:Wardrobe,v:Vec<f32>,e:EyeShape) {
+    let color=feature_paint(w,"iris",IRIS)
+    let size=facial_trait(w,"iris.size",1.0)
+    let pupil=facial_trait(w,"iris.pupil",0.49)
+    let shine=facial_trait(w,"iris.shine",1.0)
+    let rim=facial_trait(w,"iris.rim",1.0)
+    let rx=std.f32.min(e.width*0.68,1.16*size)
+    let ry=std.f32.min(e.height*1.28,1.39*size)
+    let x=e.x+v[6]*(e.width-rx)*0.8
+    let y=e.y+v[7]*0.42*e.height+(x-e.x)*e.slope
+    oval(mut m,xyz(e.x,e.y,0.075),xyz(e.width,1.53*e.height,0.035),e.slope,SNOW)
+    oval(mut m,xyz(x,y,0.14),xyz(rx,ry,0.022),0.0,INK)
+    let iris_start=m.points.len()
+    oval(mut m,xyz(x,y,0.184),xyz(rx*(1.0-0.123*rim),ry*(1.0-0.102*rim),0.019),0.0,color)
+    // Bake a dark upper iris and a luminous lower arc into the cel shading.
+    for j in iris_start..m.points.len() {
+        let h=(m.points[j].y-y)/ry
+        m.creases.push(Crease{vertex:j,factor:1.0-0.63*ramp(h,-0.41,0.76)})
+    }
+    oval(mut m,xyz(x,y+0.085*ry,0.22),xyz(rx*pupil,ry*pupil*1.24,0.016),0.0,INK)
+    if shine>0.0 {
+        let r=std.f32.max(0.06,shine)
+        oval(mut m,xyz(x-0.35*rx,y+0.38*ry,0.257),xyz(0.26*r*rx,0.20*r*ry,0.012),0.25,SNOW)
+        oval(mut m,xyz(x-0.51*rx,y-0.36*ry,0.255),xyz(0.061*r*rx,0.05*r*ry,0.012),0.25,SNOW)
+        oval(mut m,xyz(x+0.39*rx,y-0.35*ry,0.257),xyz(0.127*r*rx,0.098*r*ry,0.012),0.0,SNOW)
+    }
+}
+
+priv fn eyelids(mut m:Mesh,w:Wardrobe,v:Vec<f32>,e:EyeShape,i:u64) {
+    let blink=v[i]
+    let wide=v[2+i]
+    let squint=v[4+i]
+    let upper=facial_trait(w,"lids.upper",1.0)
+    let lower=facial_trait(w,"lids.lower",1.0)
+    let liner=facial_trait(w,"lids.lash",1.0)
+    let wing=facial_trait(w,"lids.wing",1.0)
+    let above:Vec<Point>=[]
+    let high:Vec<Point>=[]
+    let low:Vec<Point>=[]
+    let below:Vec<Point>=[]
+    let lashes:Vec<Point>=[]
+    let tips:Vec<Point>=[]
+    let rims:Vec<Point>=[]
+    let edges:Vec<Point>=[]
+    for j in 0..=40 {
+        let u=j.to_f32()*0.05-1.0
+        let t=std.f32.min(1.0,std.f32.abs(u)*1.08)
+        let arc=std.f32.sqrt(1.0-t*t)
+        let x=e.x+u*(e.width+0.11)
+        let line=e.y+(x-e.x)*e.slope
+        let fold=0.20*blink*arc+0.11*v[14+i]*arc
+        let up=arc*e.height*(0.85*upper*(1.0-blink-0.54*squint)+0.27*wide)
+        let down=arc*e.height*(0.76*lower*(1.0-blink-0.68*squint)+0.23*wide)
+        let a=line+fold+up
+        let b=line+fold-down
+        let margin=std.f32.max(2.35,2.2*e.height)
+        high.push(xyz(x,a-0.016,0.322))
+        above.push(xyz(x,line+margin,0.311))
+        below.push(xyz(x,line-margin,0.302))
+        low.push(xyz(x,b+0.016,0.314))
+        let weight=liner*(0.053+0.13*arc+0.057*(1.0+u*e.side))
+        lashes.push(xyz(x,a-0.075,0.374))
+        tips.push(xyz(x,a+weight,0.374))
+        rims.push(xyz(x,b-0.046-0.025*arc,0.35))
+        edges.push(xyz(x,b+0.028,0.35))
+    }
+    face_strip(mut m,high,above,SKIN)
+    face_strip(mut m,below,low,SKIN)
+    face_strip(mut m,lashes,tips,INK)
+    face_strip(mut m,rims,edges,INK)
+    if wing>0.0 {
+        let x=e.x+e.side*(e.width-0.12)
+        let y=e.y+(x-e.x)*e.slope+0.12
+        oval(mut m,xyz(x,y,0.386),xyz(std.f32.max(0.06,0.77*wing),0.105*liner,0.035),e.side*0.48,INK)
+        oval(mut m,xyz(x-e.side*0.21,y+0.11,0.389),xyz(std.f32.max(0.06,0.55*wing),0.087*liner,0.029),e.side*0.71,INK)
+    }
+}
+
+priv fn eyebrow(mut m:Mesh,w:Wardrobe,v:Vec<f32>,e:EyeShape,i:u64) {
+    let color=feature_paint(w,"brows",INNER)
+    let style=choice(w,"brows")
+    let tilt=facial_trait(w,"brows.tilt",if style=="soft" {-5.0} else if style=="bold" {8.0} else {0.0})
+    let width=std.f32.min(e.width*facial_trait(w,"brows.width",1.0),std.f32.abs(e.x)-0.28)
+    let thickness=facial_trait(w,"brows.thickness",if style=="bold" {1.38} else {1.0})
+    let arch=facial_trait(w,"brows.arch",0.31)
+    let y=e.y+2.75+facial_trait(w,"brows.level",0.0)+0.83*v[8+i]
+    let bottom:Vec<Point>=[]
+    let top:Vec<Point>=[]
+    for j in 0..=22 {
+        let u=j.to_f32()/11.0-1.0
+        let t=u*e.side
+        let h=y+tilt*0.041*t+arch*(1.0-t*t)+0.54*v[12]*(1.0-t)+0.4*v[13]*(1.0+t)-v[10+i]*(0.72-0.55*t)
+        let r=thickness*(0.026+0.113*(1.0-u*u)+0.041*(1.0-t))
+        bottom.push(xyz(e.x+width*u,h-r,0.413))
+        top.push(xyz(e.x+width*u,h+r,0.413))
+    }
+    face_strip(mut m,bottom,top,color)
+}
+
+priv fn lip_mesh(mut m:Mesh,w:Wardrobe,v:Vec<f32>) {
+    let color=feature_paint(w,"lips",ROSE)
+    let upper=facial_trait(w,"lips.upper",1.0)
+    let lower=facial_trait(w,"lips.lower",1.0)
+    let width=1.63*facial_trait(w,"lips.width",w.features[4].to_f32()*0.01)
+    let y=3.48*facial_trait(w,"skull.height",1.0)+facial_trait(w,"lips.level",0.0)
+    // The four procedural targets live beside the keyed face bank. Keep
+    // topology fixed across mouth seals, fricatives and tongue contacts.
+    let speech=v.len()>FACE_COUNT
+    let teeth=if speech {v[24]} else {0.0}
+    let tip=if speech {v[25]} else {0.0}
+    let spread=if speech {v[26]} else {0.0}
+    let seal=if speech {v[27]} else {0.0}
+    let outside:Vec<Point>=[]
+    let inside:Vec<Point>=[]
+    let base:Vec<Point>=[]
+    let edge:Vec<Point>=[]
+    let tongue:Vec<Point>=[]
+    let gum:Vec<Point>=[]
+    for j in 0..=32 {
+        let u=j.to_f32()/16.0-1.0
+        let side:u64=if u>0.0 {0} else {1}
+        let smile=v[16+side]
+        let frown=v[18+side]
+        let arc=1.0-u*u
+        let x=width*u*(1.0+0.24*smile-0.39*v[21]+0.28*spread)
+        let mid=y+(0.64*smile-0.53*frown)*u*u
+        let high=mid+arc*(0.28*v[20]+0.22*v[22]+0.078*v[21])+0.029-0.024*seal
+        let low=mid-arc*(0.98*v[20]+0.25*v[23]+0.075*v[21])-0.029+0.024*seal
+        let z=0.14+0.22*v[21]*arc
+        outside.push(xyz(x,high+upper*(0.035+arc*0.106),z+0.064))
+        inside.push(xyz(x,high,z+0.062))
+        base.push(xyz(x,low,z+0.064))
+        edge.push(xyz(x,low-lower*(0.038+arc*0.15),z+0.065))
+        tongue.push(xyz(x,low+arc*v[20]*0.34+0.013+0.17*tip*arc*arc-0.010*seal,z+0.026))
+        gum.push(xyz(x,high-arc*v[20]*0.20-0.012-0.11*teeth*arc+0.009*seal,z+0.028))
+    }
+    let dark_low=base.clone()
+    let dark_high=inside.clone()
+    for j in 0..base.len() {
+        dark_low[j].z-=0.076
+        dark_high[j].z-=0.076
+    }
+    face_strip(mut m,dark_low,dark_high,INK)
+    face_strip(mut m,inside,outside,color)
+    face_strip(mut m,edge,base,color)
+    for j in 0..base.len() {
+        base[j].z-=0.036
+        inside[j].z-=0.031
+    }
+    face_strip(mut m,base,tongue,color)
+    face_strip(mut m,gum,inside,SNOW)
+}
+
+priv fn expression_mesh(w:Wardrobe,v:Vec<f32>) -> Mesh {
+    let m=empty_mesh()
+    let marks=choice(w,"marks")
+    for i in 0..2 {
+        let eye=eye_shape(w,i)
+        iris_mesh(mut m,w,v,eye)
+        eyelids(mut m,w,v,eye,i)
+        eyebrow(mut m,w,v,eye,i)
+        if marks=="freckles" || marks=="gold" {
+            let gold=marks=="gold"
+            let count:u64=if gold {2} else {5}
+            for j in 0..count {
+                let x=if gold {5.25+0.84*j.to_f32()} else {3.11+0.78*j.to_f32()}
+                let y=eye.y-2.68+0.23*std.f32.sin(j.to_f32()*2.0)+0.27*v[14+i]
+                let r=if gold {xyz(0.14,0.38,0.038)} else {xyz(0.085,0.09,0.027)}
+                oval(mut m,xyz(eye.side*x,y,0.37),r,eye.side*0.3,if gold {GILT} else {INNER})
+            }
+        }
+    }
+    lip_mesh(mut m,w,v)
+    m
+}

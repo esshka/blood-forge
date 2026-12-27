@@ -1,0 +1,119 @@
+namespace forge
+
+// A common padded lattice keeps both sides of a cut in the same coordinates.
+// Resolution counts cells across the longest dimension of the operand group.
+@derive(Copy)
+priv struct Grid { origin:Point, step:f32, nx:u64, ny:u64, nz:u64 }
+
+priv fn volume_grid(parts:Vec<Mesh>,resolution:u64) -> Grid fails {DslError} {
+    let lo=xyz(1.0e6,1.0e6,1.0e6)
+    let hi=times(lo,-1.0)
+    for m in parts {
+        if !closed_surface(m) {fail DslError{message:"boolean inputs must have paired edges and closed surfaces"}}
+        for p in m.points {
+            lo=xyz(std.f32.min(lo.x,p.x),std.f32.min(lo.y,p.y),std.f32.min(lo.z,p.z))
+            hi=xyz(std.f32.max(hi.x,p.x),std.f32.max(hi.y,p.y),std.f32.max(hi.z,p.z))
+        }
+    }
+    let span=sub(hi,lo)
+    let h=std.f32.max(span.x,std.f32.max(span.y,span.z))/resolution.to_f32()
+    if h<0.04 {fail DslError{message:"grid step below 0.04 cm, reduce boolean resolution"}}
+    // Stagger the offsets so regular polygons rarely place a ray on a vertex.
+    let origin=sub(lo,times(xyz(1.4173,1.5331,1.6219),h))
+    Grid{origin,step:h,nx:std.f32.ceil(span.x/h).to_u64()+5,
+        ny:std.f32.ceil(span.y/h).to_u64()+5,nz:std.f32.ceil(span.z/h).to_u64()+5}
+}
+
+priv fn lattice_point(grid:Grid,i:u64) -> Point {
+    let p=xyz((i%grid.nx).to_f32(),((i/grid.nx)%grid.ny).to_f32(),(i/(grid.nx*grid.ny)).to_f32())
+    plus(grid.origin,times(p,grid.step))
+}
+
+priv fn projected(p:Point,g:Grid,axis:u64) -> Point {
+    let q=times(sub(p,g.origin),1.0/g.step)
+    if axis==0 {xyz(q.y,q.z,q.x)} else if axis==1 {xyz(q.z,q.x,q.y)} else {q}
+}
+
+// Use a half-open edge rule. An exact hit shared by two triangles must never
+// be counted twice, including on flat caps triangulated into a fan.
+priv fn scan_edge(a:Point,b:Point,x:f32,y:f32) -> f32 {
+    (b.x-a.x)*y-(b.y-a.y)*x+(a.x*b.y-a.y*b.x)
+}
+priv fn included(q:f32,a:Point,b:Point) -> bool {
+    q>0.0 || (q==0.0 && (a.y<b.y || (a.y==b.y && a.x>b.x)))
+}
+
+priv fn raster_triangle(a:Point,b:Point,c:Point,dx:u64,dy:u64,dz:u64,
+    mut hits:Vec<i32>,mut distance:Vec<f32>,mut quota:u64) fails {DslError} {
+    let area=area2(a,b,c)
+    if std.f32.abs(area)<0.00001 {return}
+    let p=if area>0.0 {b} else {c}
+    let q=if area>0.0 {c} else {b}
+    let x0=std.f32.ceil(std.f32.min(a.x,std.f32.min(b.x,c.x))).to_u64()
+    let x1=std.f32.floor(std.f32.max(a.x,std.f32.max(b.x,c.x))).to_u64()
+    let y0=std.f32.ceil(std.f32.min(a.y,std.f32.min(b.y,c.y))).to_u64()
+    let y1=std.f32.floor(std.f32.max(a.y,std.f32.max(b.y,c.y))).to_u64()
+    if x1<x0 || y1<y0 {return}
+    let cost=(x1-x0+1)*(y1-y0+1)
+    if cost>quota {fail DslError{message:"boolean raster budget exceeded"}}
+    quota-=cost
+    for j in y0..=y1 {
+        let y=j.to_f32()
+        for i in x0..=x1 {
+            let x=i.to_f32()
+            let u=scan_edge(p,q,x,y)
+            let v=scan_edge(q,a,x,y)
+            let w=scan_edge(a,p,x,y)
+            if !included(u,p,q) || !included(v,q,a) || !included(w,a,p) {continue}
+            let sum=u+v+w
+            if sum<0.00001 {continue}
+            let z=(u*a.z+v*p.z+w*q.z)/sum
+            let k=std.f32.floor(z).to_u64()
+            let idx=i*dx+j*dy+k*dz
+            let t=z-k.to_f32()
+            hits[idx+dz]+=if area>0.0 {1} else {-1}
+            distance[idx]=std.f32.min(distance[idx],t)
+            distance[idx+dz]=std.f32.min(distance[idx+dz],1.0-t)
+        }
+    }
+}
+
+// Accumulate signed crossings on three families of scanlines. Distance to the
+// closest crossing approximates a narrow distance field used for interpolation.
+priv fn mesh_field(m:Mesh,g:Grid,mut quota:u64) -> Vec<f32> fails {DslError} {
+    let n=g.nx*g.ny*g.nz
+    let distance=Vec.filled<f32>(n,1.0)
+    let votes=Vec.filled<u64>(n,0)
+    let sizes:Vec<u64>=[g.nx,g.ny,g.nz]
+    let steps:Vec<u64>=[1,g.nx,g.nx*g.ny]
+    for axis in 0..3 {
+        let hits=Vec.filled<i32>(n,0)
+        let x=(axis+1)%3
+        let y=(axis+2)%3
+        for f in m.faces {
+            let a=projected(m.points[f.a],g,axis)
+            let b=projected(m.points[f.b],g,axis)
+            let c=projected(m.points[f.c],g,axis)
+            raster_triangle(a,b,c,steps[x],steps[y],steps[axis],mut hits,mut distance,mut quota)?
+        }
+        for i in 0..sizes[x] {
+            for j in 0..sizes[y] {
+                let winding:i32=0
+                let idx=i*steps[x]+j*steps[y]
+                for _ in 0..sizes[axis] {
+                    winding+=hits[idx]
+                    if winding!=0 {votes[idx]+=1}
+                    idx+=steps[axis]
+                }
+            }
+        }
+    }
+    let inside:u64=0
+    for i in 0..n {
+        distance[i]=std.f32.max(0.001,distance[i])
+        if votes[i]>=2 {distance[i]= -distance[i]
+            inside+=1}
+    }
+    if inside==0 {fail DslError{message:"operand below lattice resolution or empty"}}
+    distance
+}

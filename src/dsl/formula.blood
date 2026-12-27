@@ -1,0 +1,194 @@
+namespace forge
+
+// Compile scalar expressions to a short postfix program. Only declared variables,
+// earlier pure functions and the math operations below are available to recipes.
+priv struct DslError { message:str }
+priv struct Op { token:str, id:u64, number:f32 }
+priv struct Formula { ops:Vec<Op> }
+priv struct ScalarFn { name:str, arity:u64, captured:Vec<f32>, body:Formula, source:str }
+priv struct Parser { words:Vec<str>, pos:u64, ops:Vec<Op> }
+
+priv fn numeric_id(name:str) -> bool {
+    symbol_id(name) && !name.contains("-") && name!="pi" && name!="tau"
+}
+priv fn number_digit(c:u8) -> bool {c>=48 && c<=57}
+priv fn letter(c:u8) -> bool {(c>=65 && c<=90) || (c>=97 && c<=122) || c==95}
+
+priv fn lex_formula(s:str) -> Vec<str> fails {DslError} {
+    let result:Vec<str>=[]
+    let i:u64=0
+    while i<s.len() {
+        let c=s.byte(i)
+        if c==32 || c==9 {i+=1
+            continue}
+        if c>=128 {fail DslError{message:"expected ASCII expression"}}
+        let start=i
+        i+=1
+        if letter(c) {
+            while i<s.len() && (letter(s.byte(i)) || number_digit(s.byte(i))) {i+=1}
+        } else if number_digit(c) || c==46 {
+            while i<s.len() && (number_digit(s.byte(i)) || s.byte(i)==46) {i+=1}
+            if i<s.len() && (s.byte(i)==69 || s.byte(i)==101) {
+                i+=1
+                if i<s.len() && (s.byte(i)==45 || s.byte(i)==43) {i+=1}
+                while i<s.len() && number_digit(s.byte(i)) {i+=1}
+            }
+        } else if (c==60 || c==62 || c==61 || c==33) && i<s.len() && s.byte(i)==61 {i+=1}
+        if result.len()>=192 {fail DslError{message:"expression exceeds 192 tokens"}}
+        result.push(s[start..i].clone())
+    }
+    result
+}
+
+priv fn math_names() -> Vec<str> {
+    ["abs","sqrt","sin","cos","floor","ceil","round","min","max","clamp","lerp","random","noise"]
+}
+priv fn math_arity(name:str) -> u64 {
+    if name=="clamp" || name=="lerp" || name=="noise" {return 3}
+    if name=="min" || name=="max" || name=="random" {return 2}
+    if math_names().contains(name) {return 1}
+    0
+}
+priv fn precedence(op:str) -> u64 {
+    if op=="==" || op=="!=" || op=="<" || op=="<=" || op==">" || op==">=" {return 1}
+    if op=="+" || op=="-" {return 2}
+    if op=="*" || op=="/" || op=="%" {return 3}
+    0
+}
+priv fn accept_token(mut p:Parser,s:str) -> bool {
+    if p.pos>=p.words.len() || p.words[p.pos]!=s {return false}
+    p.pos+=1
+    true
+}
+
+priv fn parse_term(mut p:Parser,names:Vec<str>,funcs:Vec<ScalarFn>,minimum:u64,depth:u64) fails {DslError} {
+    if depth>24 {fail DslError{message:"expression nesting exceeds 24"}}
+    if p.pos>=p.words.len() {fail DslError{message:"missing operand"}}
+    let word=p.words[p.pos].clone()
+    p.pos+=1
+    if word=="(" {
+        parse_term(mut p,names,funcs,1,depth+1)?
+        if !accept_token(mut p,")") {fail DslError{message:"missing )"}}
+    } else if word=="+" || word=="-" {
+        parse_term(mut p,names,funcs,4,depth+1)?
+        if word=="-" {p.ops.push(Op{token:"negate",id:1,number:0.0})}
+    } else if letter(word.byte(0)) && accept_token(mut p,"(") {
+        let count:u64=0
+        if !accept_token(mut p,")") {
+            while true {
+                parse_term(mut p,names,funcs,1,depth+1)?
+                count+=1
+                if accept_token(mut p,")") {break}
+                if !accept_token(mut p,",") {fail DslError{message:"expected , or ) in $word"}}
+            }
+        }
+        let arity=math_arity(word)
+        if arity>0 {
+            if count!=arity {fail DslError{message:"$word expects $arity arguments"}}
+            p.ops.push(Op{token:word.clone(),id:arity,number:0.0})
+        } else {
+            let id:u64=0
+            while id<funcs.len() && funcs[id].name!=word {id+=1}
+            if id==funcs.len() {fail DslError{message:"unknown or recursive function $word"}}
+            if funcs[id].arity!=count {fail DslError{message:"$word expects ${funcs[id].arity} arguments"}}
+            p.ops.push(Op{token:"call",id,number:0.0})
+        }
+    } else if word=="pi" || word=="tau" {
+        p.ops.push(Op{token:"literal",id:0,number:if word=="pi" {3.14159265} else {6.2831853}})
+    } else if letter(word.byte(0)) {
+        let id=names.len()
+        while id>0 && names[id-1]!=word {id-=1}
+        if id==0 {fail DslError{message:"unknown variable $word"}}
+        p.ops.push(Op{token:"load",id:id-1,number:0.0})
+    } else {
+        let x=std.num.parse_f32(word) ?? 1.0e20
+        if !std.f32.is_finite(x) || std.f32.abs(x)>1.0e7 {fail DslError{message:"invalid number or operand $word"}}
+        p.ops.push(Op{token:"literal",id:0,number:x})
+    }
+    while p.pos<p.words.len() {
+        let op=p.words[p.pos].clone()
+        let rank=precedence(op)
+        if rank<minimum {break}
+        p.pos+=1
+        parse_term(mut p,names,funcs,rank+1,depth+1)?
+        p.ops.push(Op{token:op.clone(),id:2,number:0.0})
+    }
+}
+priv fn formula(s:str,names:Vec<str>,funcs:Vec<ScalarFn>) -> Formula fails {DslError} {
+    let p=Parser{words:lex_formula(s)?,pos:0,ops:[]}
+    parse_term(mut p,names,funcs,1,0)?
+    if p.pos!=p.words.len() {fail DslError{message:"unexpected token ${p.words[p.pos]}"}}
+    Formula{ops:move p.ops}
+}
+
+priv fn operation(op:str,x:f32,y:f32,z:f32) -> f32 fails {DslError} {
+    if op=="random" || op=="noise" {
+        if x!=std.f32.floor(x) {fail DslError{message:"seed must be an integer"}}
+        if op=="noise" {return sample_noise(x,y,z)}
+        if y!=std.f32.floor(y) {fail DslError{message:"random index must be an integer"}}
+        return lattice(x,y,0.0)
+    }
+    if op=="negate" {return -x}
+    if op=="abs" {return std.f32.abs(x)}
+    if op=="sin" {return std.f32.sin(x*0.017453293)}
+    if op=="cos" {return std.f32.cos(x*0.017453293)}
+    if op=="round" {return std.f32.round(x)}
+    if op=="floor" {return std.f32.floor(x)}
+    if op=="ceil" {return std.f32.ceil(x)}
+    if op=="sqrt" {
+        if x<0.0 {fail DslError{message:"sqrt requires a nonnegative value"}}
+        return std.f32.sqrt(x)
+    }
+    if op=="min" {return std.f32.min(x,y)}
+    if op=="max" {return std.f32.max(x,y)}
+    if op=="clamp" {
+        if y>z {fail DslError{message:"reversed clamp limits"}}
+        return std.num.clamp(x,y,z)
+    }
+    if op=="lerp" {return x+(y-x)*z}
+    if op=="+" {return x+y}
+    if op=="-" {return x-y}
+    if op=="*" {return x*y}
+    if op=="/" || op=="%" {
+        if y==0.0 {fail DslError{message:"division by zero"}}
+        if op=="%" {return x-y*std.f32.floor(x/y)}
+        return x/y
+    }
+    let yes=(op=="<" && x<y) || (op=="<=" && x<=y) || (op==">" && x>y) ||
+        (op==">=" && x>=y) || (op=="==" && x==y) || (op=="!=" && x!=y)
+    if yes {1.0} else {0.0}
+}
+
+// One budget is shared by all loops, components and function calls in a load.
+priv fn spend(mut fuel:u64) fails {DslError} {
+    if fuel==0 {fail DslError{message:"procedural work limit exceeded"}}
+    fuel-=1
+}
+priv fn evaluate(f:Formula,values:Vec<f32>,funcs:Vec<ScalarFn>,mut fuel:u64,depth:u64) -> f32 fails {DslError} {
+    if depth>16 {fail DslError{message:"function nesting exceeds 16"}}
+    let stack:Vec<f32>=[]
+    for op in f.ops {
+        spend(mut fuel)?
+        if op.token=="literal" {stack.push(op.number)
+            continue}
+        if op.token=="load" {stack.push(values[op.id])
+            continue}
+        let n=if op.token=="call" {funcs[op.id].arity} else {op.id}
+        let k=stack.len()-n
+        let value:f32=0.0
+        if op.token=="call" {
+            let func=funcs[op.id]
+            let args=func.captured.clone()
+            for i in k..stack.len() {args.push(stack[i])}
+            value=evaluate(func.body,args,funcs,mut fuel,depth+1) catch {
+                DslError{message} => {fail DslError{message:"${func.source} in ${func.name}: $message"}}
+            }
+        } else {
+            value=operation(op.token,stack[k],if n>1 {stack[k+1]} else {0.0},if n>2 {stack[k+2]} else {0.0})?
+        }
+        if !std.f32.is_finite(value) || std.f32.abs(value)>1.0e7 {fail DslError{message:"expression out of range"}}
+        stack.truncate(k)
+        stack.push(value)
+    }
+    stack[0]
+}

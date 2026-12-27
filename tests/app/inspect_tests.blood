@@ -1,0 +1,27 @@
+namespace forge
+
+test "custom characters validate with gear toggled and full-range proportions" {
+    let error=""
+    let .Some(d)=parse_design("Forge/1\nname=Ranger\nmail=2\ncloak=106\nbow=160\narrows=7\nears=18\nponytail=85",mut error) else {
+        assert false
+        return
+    }
+    for i in 0..2 {
+        let b=measure(if i==0 {minima()} else {maxima()})
+        let m=actor_mesh(d,b,i==0)
+        let a=ranger_motion(true)
+        let rest=m.points.clone()
+        let rig=skeleton(b,angle_frame(a))
+        deform(mut m,rest,mut rig)
+        assert valid_actor(m,d.colors.len(),rig.len())
+        assert !valid_actor(m,1,rig.len())
+        d.options=Vec.filled<u64>(6,0)
+    }
+}
+
+test "argument values require a single unambiguous match" {
+    assert arg_value(["--frame","45","--check"],"--frame")=="45"
+    assert arg_value(["--frame","--check"],"--frame").is_empty()
+    assert arg_value(["--frame","2","--frame","4"],"--frame").is_empty()
+    assert arg_value(["--frame"],"--frame").is_empty()
+}

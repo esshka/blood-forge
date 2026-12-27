@@ -1,0 +1,82 @@
+namespace forge
+
+test "one index curl changes only its own vertices, reset removes all drift" {
+    let b=measure(defaults())
+    let m=avatar(b,false)
+    let rest=m.points.clone()
+    let v=Vec.filled<f32>(CHANNELS,0.0)
+    v[25]=52.0
+    let rig=skeleton(b,v)
+    deform(mut m,rest,mut rig)
+    let moved:u64=0
+    for i in 0..m.points.len() {
+        let d=sub(m.points[i],rest[i])
+        if std.f32.abs(d.x)+std.f32.abs(d.y)+std.f32.abs(d.z)>0.0001 {
+            moved+=1
+            assert m.weights[i].joint>=10 && m.weights[i].joint<=12
+        }
+    }
+    assert moved>100
+    v[25]=0.0
+    rig=skeleton(b,v)
+    deform(mut m,rest,mut rig)
+    for i in 0..m.points.len() {
+        let d=sub(m.points[i],rest[i])
+        assert std.f32.abs(d.x)+std.f32.abs(d.y)+std.f32.abs(d.z)<0.00001
+    }
+}
+
+test "preset deformation is finite, grounded and normalized on different body shapes" {
+    for k in 0..3 {
+        let p=if k==0 {defaults()} else if k==1 {minima()} else {maxima()}
+        let b=measure(p)
+        let m=avatar(b,true)
+        let rest=m.points.clone()
+        let a=new_motion()
+        for pose in 1..5 {
+            a.keys[1].angles=preset(pose)
+            for step in 1..3 {
+                a.time=step.to_f32()*0.5
+                let rig=skeleton(b,angle_frame(a))
+                deform(mut m,rest,mut rig)
+                let ground:f32=10.0
+                for i in 0..m.points.len() {
+                    let q=m.points[i]
+                    assert std.f32.is_finite(q.x) && std.f32.is_finite(q.y) && std.f32.is_finite(q.z)
+                    let w=m.weights[i]
+                    if w.joint==27 || w.joint==28 || w.joint==50 || w.joint==51 {
+                        ground=std.f32.min(ground,q.y)
+                    }
+                    let total=influence(w,rig,w.joint)+influence(w,rig,rig[w.joint].parent)
+                    assert std.f32.abs(total-1.0)<0.00001
+                }
+                assert std.f32.abs(ground)<0.00001
+                for f in m.faces {
+                    let n=f.normal
+                    assert n.x*n.x+n.y*n.y+n.z*n.z>0.99
+                }
+            }
+        }
+    }
+}
+
+test "rest transforms and segment lengths agree for the complete FK tree" {
+    let b=measure(defaults())
+    let v=Vec.filled<f32>(CHANNELS,0.0)
+    let rest=skeleton(b,v)
+    assert rest.len()==BONE_COUNT
+    v[3]=23.0
+    v[14]=95.0
+    v[25]=30.0
+    v[56]=110.0
+    let bent=skeleton(b,v)
+    for i in 1..BONE_COUNT {
+        assert rest[i].parent<i
+        let a=sub(rest[i].pivot,rest[i].rest)
+        assert std.f32.abs(a.x)+std.f32.abs(a.y)+std.f32.abs(a.z)<0.00001
+        let u=sub(rest[i].tip,rest[i].pivot)
+        let w=sub(bent[i].tip,bent[i].pivot)
+        assert std.f32.abs(u.x*u.x+u.y*u.y+u.z*u.z-w.x*w.x-w.y*w.y-w.z*w.z)<0.00001
+    }
+    assert bent[9].pivot.z>0.12 && bent[50].pivot.z< -0.18
+}

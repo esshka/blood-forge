@@ -1,0 +1,184 @@
+namespace forge
+
+// Frame the posed mesh, including props, rather than assuming a fixed height.
+priv fn sheet_camera(m:Mesh,rig:Vec<Bone>,yaw:f32,portrait:bool,hair:bool) -> Camera {
+    let s=std.f32.sin(yaw)
+    let c=std.f32.cos(yaw)
+    let left:f32=10.0
+    let right:f32= -10.0
+    let bottom:f32=10.0
+    let top:f32= -10.0
+    for i in 0..m.points.len() {
+        if hair && m.weights[i].joint!=HEAD {continue}
+        let p=m.points[i]
+        let x=c*p.x-s*p.z
+        left=std.f32.min(left,x)
+        right=std.f32.max(right,x)
+        bottom=std.f32.min(bottom,p.y)
+        top=std.f32.max(top,p.y)
+    }
+    let center=0.5*(left+right)
+    let focus=if portrait {plus(rig[HEAD].pivot,xyz(0.0,0.035,0.0))}
+        else {xyz(center*c,0.5*(top+bottom),-center*s)}
+    let w=if portrait {0.641} else {std.f32.max((right-left)*1.39,(top-bottom)*1.115)}
+    Camera{x:focus.x+s*5.0,y:focus.y,z:focus.z+c*5.0,tx:focus.x,ty:focus.y,tz:focus.z,
+        ux:0.0,uy:1.0,uz:0.0,fov:w,projection:1}
+}
+
+priv fn star(x:i32,y:i32,r:i32) needs {Ray} {
+    for j in 0..=(r/2).to_u64() {
+        let t=j.to_i32()
+        let h=1+(r-2*t)*(r-2*t)/r
+        Ray.bar(x+t,y-h,2,h*2,0xffb5e9ff)
+        Ray.bar(x-t,y-h,2,h*2,0xffb5e9ff)
+    }
+}
+
+priv fn backdrop(cam:Camera,hero:bool) needs {Ray} {
+    Ray.gradient(0,0,2560,3120,0xffad948b,0xffe1eee9)
+    if hero {
+        Ray.gradient(0,0,2560,3120,0xff361d16,0xff95655f)
+        let center=Pixel{x:1280.0,y:1160.0}
+        Ray.halo(center,0.0,1060.0,0.0,360.0,300,0x2cb39c69)
+        Ray.halo(center,1058.0,1061.0,0.0,360.0,300,0xff93c6e5)
+        Ray.halo(center,1024.0,1026.0,0.0,360.0,300,0xff93c6e5)
+        Ray.halo(center,804.0,807.0,0.0,360.0,300,0x6693c6e5)
+        for i in 0..96 {
+            let a=i.to_f32()*0.06544985
+            let s=std.f32.sin(a)
+            let c=std.f32.cos(a)
+            if i%12==0 {star(1280+(s*1060.0).to_i32(),1160+(c*1060.0).to_i32(),46)}
+            else {Ray.dot(1280+(s*1042.0).to_i32(),1160+(c*1042.0).to_i32(),if i%3==0 {7.0} else {3.0},0xff93c6e5)}
+        }
+        for i in 0..120 {
+            let x=(i*1297+i*i*7919+15)%2390+85
+            let y=(i*1321+i*i*199+78)%2610+60
+            if i%16==0 {star(x.to_i32(),y.to_i32(),22)}
+            else {Ray.dot(x.to_i32(),y.to_i32(),if i%3==0 {3.0} else {1.7},0xb9ccebff)}
+        }
+        Ray.gradient(0,2590,2560,530,0x00665757,0xff423132)
+    }
+    let y=1560+(cam.ty*3120.0/cam.fov).to_i32()
+    for i in 0..40 {
+        let x=740-i.to_i32()*13
+        let h=100-2*i.to_i32()
+        Ray.ellipse(1270,y,x.to_f32(),h.to_f32(),0x08322421)
+    }
+}
+
+priv fn texture(t:Target) -> ImageHandle {
+    ImageHandle{id:t.color,w:t.w,h:t.h,levels:t.levels,format:t.format}
+}
+
+priv fn sample_scene(mut m:Mesh,rest:Vec<Point>,mut a:Motion,mut sim:Simulation,e:Editor,i:u64) {
+    seek(mut a,capture_frame(a,i))
+    let rig=skeleton(measure(e.params),angle_frame(a))
+    let _=solve_contacts(m.weights,rest,mut rig,a)
+    pose_cloth(mut sim,mut m,rest,rig,e,mut a)
+}
+
+// Use one orthographic camera for the union of all posed bounds, including
+// flying ribbons and off-center equipment. The prepass also warms the cache.
+priv fn motion_camera(mut m:Mesh,rest:Vec<Point>,mut a:Motion,mut sim:Simulation,e:Editor) -> Camera {
+    let yaw=if e.focus==4 { -0.12 } else { -0.54 }
+    let s=std.f32.sin(yaw)
+    let c=std.f32.cos(yaw)
+    let left:f32=10.0
+    let right:f32= -10.0
+    let bottom:f32=10.0
+    let top:f32= -10.0
+    for i in 0..frame_count(a) {
+        sample_scene(mut m,rest,mut a,mut sim,e,i)
+        for j in 0..m.points.len() {
+            if e.focus==5 && m.weights[j].joint!=HEAD {continue}
+            if e.focus==4 && (j<m.morph.first || j>=m.morph.first+m.morph.shell) {continue}
+            let p=m.points[j]
+            let x=c*p.x-s*p.z
+            left=std.f32.min(left,x)
+            right=std.f32.max(right,x)
+            bottom=std.f32.min(bottom,p.y)
+            top=std.f32.max(top,p.y)
+        }
+    }
+    let center=(left+right)*0.5
+    let y=(top+bottom)*0.5
+    let span=std.f32.max((right-left)*1.36,(top-bottom)*1.12)*if e.focus==4 {1.41} else {1.0}
+    Camera{x:center*c+5.0*s,y,z:5.0*c-center*s,tx:center*c,ty:y,tz: -center*s,
+        ux:0.0,uy:1.0,uz:0.0,fov:span,projection:1}
+}
+
+// Resolve 2x2 samples per pixel at a fixed size independent of the desktop.
+// Reading a second texture cancels the bottom-up orientation of OpenGL readback.
+priv fn gallery(e:Editor,d:Design,mut m:Mesh,rest:Vec<Point>,mut a:Motion,mut sim:Simulation,spin:bool,animate:bool) -> u8 needs {Ray,std.mem.Arena} fails {std.Malformed} {
+    Ray.flags(128)
+    Ray.open(128,128,c"Blood Forge / Character sheet")
+    if !Ray.ready() {return 1}
+    defer Ray.close()
+    let large=Ray.target(2560,3120)
+    defer Ray.drop_target(large)
+    let small=Ray.target(1280,1560)
+    defer Ray.drop_target(small)
+    if large.color==0 || small.color==0 {return 1}
+    Ray.texture_filter(texture(large),1)
+    let suffix:Vec<str>=["","-front","-side","-back","-portrait"]
+    let angles:Vec<f32>=[-0.48,0.0,1.5707963,3.14159265,-0.39]
+    let name=if e.focus==4 {"${e.actor}-face"} else if e.focus==5 {"${e.actor}-hair"} else {e.actor.clone()}
+    let count=if animate {frame_count(a)} else if spin {180} else {angles.len()}
+    let b=measure(e.params)
+    let rig=skeleton(b,angle_frame(a))
+    let _=solve_contacts(m.weights,rest,mut rig,a)
+    let shading=finish(m,d.colors)
+    let base=sheet_camera(m,rig,0.0,false,e.focus==5)
+    if spin {
+        for j in 0..m.points.len() {
+            if e.focus==5 && m.weights[j].joint!=HEAD {continue}
+            let p=m.points[j]
+            base.fov=std.f32.max(base.fov,2.62*std.f32.sqrt(p.x*p.x+p.z*p.z))
+        }
+    }
+    if animate {base=motion_camera(mut m,rest,mut a,mut sim,e)}
+    for i in 0..count {
+        if animate {
+            sample_scene(mut m,rest,mut a,mut sim,e,i)
+            shading=finish(m,d.colors)
+        }
+        let cam=if spin || animate {base} else {sheet_camera(m,rig,angles[i],i==4,e.focus==5)}
+        if e.focus==4 && !animate && !spin {
+            let yaw=angles[i]
+            let scale=m.morph.scale
+            let focus=plus(rig[HEAD].pivot,rotate(rig[HEAD].rotation,xyz(0.0,8.3*scale,1.2*scale)))
+            cam.tx=focus.x
+            cam.ty=focus.y
+            cam.tz=focus.z
+            cam.x=focus.x+5.0*std.f32.sin(yaw)
+            cam.y=focus.y
+            cam.z=focus.z+5.0*std.f32.cos(yaw)
+            cam.fov=scale*if i==4 {26.0} else {39.5}
+        }
+        if spin {
+            let yaw=angles[0]+6.2831853*i.to_f32()/count.to_f32()
+            cam.tx=0.0
+            cam.tz=0.0
+            cam.x=5.0*std.f32.sin(yaw)
+            cam.z=5.0*std.f32.cos(yaw)
+        }
+        let hero=animate || spin || i==0
+        Ray.render_to(large)
+        Ray.clear(0xfff9f8f8)
+        backdrop(cam,hero)
+        Ray.camera(cam)
+        render_actor(m,shading,false)
+        Ray.end_camera()
+        Ray.end_target()
+        Ray.render_to(small)
+        Ray.clear(if hero {0xff312117} else {0xfff9f8f8})
+        Ray.scale_image(texture(large),Area{x:0.0,y:0.0,w:2560.0,h:3120.0},
+            Area{x:0.0,y:0.0,w:1280.0,h:1560.0},Pixel{x:0.0,y:0.0},0.0,0xffffffff)
+        Ray.end_target()
+        let data=Ray.pixels(texture(small))
+        defer Ray.drop_pixels(data)
+        let file=if animate {"$name-motion-$i.png"} else if spin {"$name-turn-$i.png"} else {"$name${suffix[i]}.png"}
+        if data.data==0 || !Ray.write_png(data,std.ffi.CStr.from_str(file)?) {return 1}
+    }
+    0
+}

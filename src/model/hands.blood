@@ -1,0 +1,196 @@
+namespace forge
+
+// Local hand frame in centimetres: +X is dorsal, +Z points toward the thumb.
+// Build once and mirror on attachment. See THIRD_PARTY.md for hand measurements.
+@derive(Copy)
+priv struct Digit {
+    z:f32, base:f32, proximal:f32, middle:f32, distal:f32
+    mcp:f32, pip:f32, dip:f32, radius:f32, spread:f32
+}
+
+priv fn digits() -> Vec<Digit> {
+    [
+        Digit {z:2.07,base:6.45,proximal:3.50,middle:2.15,distal:1.95,mcp:24.0,pip:20.0,dip:12.0,radius:0.74,spread:0.15},
+        Digit {z:0.69,base:6.71,proximal:3.85,middle:2.40,distal:2.05,mcp:32.0,pip:28.0,dip:16.0,radius:0.76,spread:0.035},
+        Digit {z:-0.69,base:6.35,proximal:3.55,middle:2.25,distal:2.00,mcp:39.0,pip:34.0,dip:20.0,radius:0.73,spread:-0.017},
+        Digit {z:-2.01,base:5.78,proximal:2.80,middle:1.70,distal:1.75,mcp:44.0,pip:38.0,dip:22.0,radius:0.65,spread:-0.16}
+    ]
+}
+
+priv fn step_digit(p:Point,angle:f32,length:f32,spread:f32) -> Point {
+    xyz(p.x-std.f32.sin(angle)*length,p.y-std.f32.cos(angle)*length,p.z+spread)
+}
+
+// Rings are perpendicular to each phalanx. The middle and distal joints use
+// bisectors so the inside of a curled finger never collapses to a flat ribbon.
+priv fn digit_ring(mut m:Mesh,prev:Vec<u64>,p:Point,r:f32,angle:f32) -> Vec<u64> {
+    let row:Vec<u64>=[]
+    for i in 0..prev.len() {
+        let a:f32=6.2831853*i.to_f32()/prev.len().to_f32()
+        let t=r*std.f32.sin(a)
+        row.push(m.points.len())
+        m.points.push(xyz(p.x+t*std.f32.cos(angle),p.y-t*std.f32.sin(angle),p.z+0.94*r*std.f32.cos(a)))
+    }
+    connect(mut m,row,prev,GLOVE)
+    row
+}
+
+priv fn digit(mut m:Mesh,start:Vec<u64>,f:Digit,index:u64) {
+    let bone_id=1+index*3
+    let base=m.points.len()
+    let a=f.mcp*0.017453293
+    let b=a+f.pip*0.017453293
+    let c=b+f.dip*0.017453293
+    let p=xyz(0.0,-f.base,f.z)
+    let q=step_digit(p,a,f.proximal,f.spread)
+    let r=step_digit(q,b,f.middle,f.spread*0.4)
+    let tip=step_digit(r,c,f.distal-0.38,0.0)
+    let w=f.radius
+    let ring0=digit_ring(mut m,start,blend3(p,q,0.27),w*0.954,a*0.72)
+    let ring1=digit_ring(mut m,ring0,blend3(p,q,0.65),w*0.875,a)
+    let ring2=digit_ring(mut m,ring1,blend3(p,q,0.88),w*0.89,a)
+    let ring3=digit_ring(mut m,ring2,q,w*0.91,(a+b)*0.5)
+    let ring4=digit_ring(mut m,ring3,blend3(q,r,0.22),w*0.826,b)
+    let ring5=digit_ring(mut m,ring4,blend3(q,r,0.73),w*0.764,b)
+    let ring6=digit_ring(mut m,ring5,r,w*0.79,(b+c)*0.5)
+    let ring7=digit_ring(mut m,ring6,blend3(r,tip,0.48),w*0.725,c)
+    let ring8=digit_ring(mut m,ring7,tip,w*0.56,c)
+    let ring9=digit_ring(mut m,ring8,step_digit(tip,c,0.27,0.0),w*0.38,c)
+    let end=digit_ring(mut m,ring9,step_digit(tip,c,0.38,0.0),w*0.147,c)
+    lid(mut m,end,false,GLOVE)
+    for j in 0..11 {
+        let joint=if j<2 {bone_id} else if j<6 {bone_id+1} else {bone_id+2}
+        let weight=if j==0 {0.87} else if j==2 || j==5 {0.13}
+            else if j==3 || j==6 {0.5} else {1.0}
+        for i in 0..start.len() { m.weights.push(Influence{joint,weight}) }
+    }
+    assert m.weights.len()==m.points.len() && m.points.len()==base+11*start.len()
+}
+
+// Each web is shared by its two neighbouring fingers. The side arcs of the
+// knuckle row provide the remaining vertices for the four proximal rings.
+priv fn knuckles(mut m:Mesh,palm:Vec<u64>) {
+    let web:Vec<u64>=[]
+    for i in 0..3 {
+        let k=6+i*3
+        let a=m.points[palm[k]]
+        let b=m.points[palm[36-k]]
+        for j in 1..4 {
+            let p=blend3(a,b,j.to_f32()*0.25)
+            p.y-=if j==2 {0.39} else {0.24}
+            web.push(m.points.len())
+            m.points.push(p)
+        }
+    }
+    let finger=digits()
+    bind_to(mut m,0,1.0)
+    digit(mut m,[palm[0],palm[1],palm[2],palm[3],palm[4],palm[5],palm[6],web[0],
+        web[1],web[2],palm[30],palm[31],palm[32],palm[33],palm[34],palm[35]],finger[0],0)
+    for i in 0..2 {
+        let k=6+3*i
+        let j=3*i
+        digit(mut m,[web[j+1],web[j],palm[k],palm[k+1],palm[k+2],palm[k+3],web[j+3],
+            web[j+4],web[j+5],palm[33-k],palm[34-k],palm[35-k],palm[36-k],web[j+2]],finger[i+1],i+1)
+    }
+    digit(mut m,[web[7],web[6],palm[12],palm[13],palm[14],palm[15],palm[16],palm[17],
+        palm[18],palm[19],palm[20],palm[21],palm[22],palm[23],palm[24],web[8]],finger[3],3)
+}
+
+priv fn thumb(mut m:Mesh,grid:Vec<u64>) {
+    let prev:Vec<u64>=[]
+    for i in 0..24 {
+        let t=(i+3)%24
+        let y=if t<=6 {0} else if t<=12 {t-6} else if t<=18 {6} else {24-t}
+        let x=if t<=6 {29+t} else if t<=12 {35} else if t<=18 {47-t} else {29}
+        prev.push(grid[y*36+x])
+    }
+    let rows:Vec<Section>=[
+        sec(-1.36,-3.06,2.25,1.10,0.78),sec(-1.72,-3.85,2.65,0.94,0.63),
+        sec(-1.97,-4.40,2.88,0.86,0.42),sec(-2.39,-5.55,3.22,0.74,0.26),
+        sec(-2.68,-6.43,3.39,0.73,0.11),sec(-2.83,-7.06,3.38,0.644,0.0),
+        sec(-2.94,-7.89,3.24,0.54,-0.14),sec(-2.98,-8.26,3.18,0.36,-0.16),
+        sec(-2.99,-8.39,3.15,0.16,-0.16)
+    ]
+    for j in 0..rows.len() {
+        let r=rows[j]
+        let row:Vec<u64>=[]
+        for i in 0..24 {
+            let a:f32=6.2831853*i.to_f32()/24.0
+            let u=r.w*std.f32.sin(a)
+            let v=r.w*std.f32.cos(a)
+            row.push(m.points.len())
+            m.points.push(xyz(r.x+0.84*u-0.54*v*std.f32.cos(r.d),r.y+v*std.f32.sin(r.d),
+                r.z+0.54*u+0.84*v*std.f32.cos(r.d)))
+        }
+        connect(mut m,row,prev,GLOVE)
+        let joint:u64=if j<2 {13} else if j<4 {14} else {15}
+        bind_to(mut m,joint,if j==0 || j==2 || j==4 {0.5} else {1.0})
+        prev=move row
+    }
+    lid(mut m,prev,false,GLOVE)
+}
+
+priv fn palm_mesh(b:Body) -> Mesh {
+    let m=empty_mesh()
+    let grid:Vec<u64>=[]
+    let prev:Vec<u64>=[]
+    let wrist=1.0+0.32*(b.sleeves-1.0)
+    let shapes:Vec<Section>=[
+        sec(0.0,0.0,0.0,1.74*b.sleeves,2.05*b.sleeves),
+        sec(0.0,-1.45,0.07,1.47*wrist,2.14*wrist),sec(-0.04,-3.04,0.08,1.36,2.53),
+        sec(0.0,-4.79,0.04,1.16,2.77),sec(0.0,-6.45,0.0,0.86,2.74)
+    ]
+    for j in 0..=12 {
+        let r=if j==12 {shapes[4]} else {sample(shapes,j/3,(j%3).to_f32()/3.0)}
+        let row:Vec<u64>=[]
+        for i in 0..36 {
+            if j>2 && j<8 && i>29 && i<35 {
+                row.push(std.u64.MAX)
+                continue
+            }
+            let a:f32=6.2831853*i.to_f32()/36.0
+            let t=j.to_f32()/12.0
+            let z=std.f32.cos(a)
+            let arch=0.58*z*z-0.35*z-0.12
+            let x=r.x+std.f32.sin(a)*r.w-0.24*t*z*z
+            row.push(m.points.len())
+            m.points.push(xyz(x,r.y+t*t*t*arch,r.z+r.d*z))
+        }
+        if j>=2 && j<=8 { for id in row { grid.push(id) } }
+        if j>0 {
+            for i in 0..36 {
+                if j>2 && j<=8 && i>=29 && i<35 { continue }
+                let k=(i+1)%36
+                face(mut m,row[i],row[k],prev[k],GLOVE)
+                face(mut m,row[i],prev[k],prev[i],GLOVE)
+            }
+        }
+        prev=move row
+    }
+    bind_to(mut m,0,1.0)
+    thumb(mut m,grid)
+    knuckles(mut m,prev)
+    m
+}
+
+priv fn wrist_id(i:u64,base:u64,wrist:Vec<u64>,side:f32) -> u64 {
+    if i>=36 { return base+i-36 }
+    wrist[if side>0.0 {i} else {(36-i)%36}]
+}
+
+priv fn glove(mut m:Mesh,b:Body,s:f32,wrist:Vec<u64>) {
+    let hand=palm_mesh(b)
+    let base=m.points.len()
+    for i in 36..hand.points.len() {
+        m.points.push(hand_world(b,s,hand.points[i]))
+        let mix=hand.weights[i]
+        let weight=if mix.joint==0 {ramp(-hand.points[i].y,-4.0,2.9)} else {mix.weight}
+        m.weights.push(Influence{joint:limb_start(s)+3+mix.joint,weight})
+    }
+    for f in hand.faces {
+        let a=wrist_id(f.a,base,wrist,s)
+        let c=wrist_id(f.b,base,wrist,s)
+        let d=wrist_id(f.c,base,wrist,s)
+        if s>0.0 {face(mut m,a,c,d,f.paint)} else {face(mut m,a,d,c,f.paint)}
+    }
+}

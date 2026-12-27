@@ -1,0 +1,13 @@
+namespace forge
+
+test "ruler distinguishes scrubbing from moving a complete key" {
+    let e=new_editor()
+    let a=demo_motion()
+    ruler_input(mut e,mut a,484,696,true,false,0.0)
+    assert frame_number(a)==54
+    e.line.drag=0
+    let x=tick_x(e,a,26.0)
+    ruler_input(mut e,mut a,x,727,true,false,0.0)
+    ruler_input(mut e,mut a,x+84,725,false,false,0.0)
+    assert a.keys[1].frame==36 && a.keys[1].angles[14]==97
+}

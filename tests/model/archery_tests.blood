@@ -1,0 +1,19 @@
+namespace forge
+
+test "the bow stays rigid in the wrist frame across keyed poses and correctives" {
+    let b=measure(defaults())
+    let m=empty_mesh()
+    longbow(mut m,b,134.0)
+    let rest=m.points.clone()
+    let a=ranger_motion(true)
+    a.keys[1].angles[16]=52
+    assert parse_motion(pack_motion(a)).is_some()
+    for f in [0.0f32,17.0,45.0,74.0,90.0] {
+        seek(mut a,f)
+        let rig=skeleton(b,angle_frame(a))
+        apply_skin(mut m,rest,rig,true)
+        for i in 0..rest.len() {
+            assert length3(sub(m.points[i],move_point(rig[9],rest[i])))<0.0001
+        }
+    }
+}

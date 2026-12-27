@@ -1,0 +1,156 @@
+namespace forge
+
+// The outer and inner grids share the same stations and oppositely wound
+// boundaries. A complete ring welds the seam. Partial cuts also have side walls.
+@derive(Copy)
+priv struct Crease { vertex:u64, factor:f32 }
+priv struct SewnPanel { piece:Piece, skirt:bool, thigh:f32, calf:f32, cut:u64, side:f32, first:u64, cols:u64, rows:u64, closed:bool }
+@derive(Copy)
+priv struct Piece { start:f32, stop:f32, low:f32, high:f32, columns:u64, rows:u64, closed:bool }
+
+priv fn cut_piece(p:Pattern,row:u64,column:u64) -> Piece {
+    if p.rows==0 {
+        let n=std.num.max(std.num.max(12,(p.span/7.5).to_u64()),6*std.num.max(p.folds,p.waves))
+        return Piece{start:0.0,stop:1.0,low:0.0,high:1.0,columns:n,rows:24,closed:p.span==360.0}
+    }
+    let inset=p.joint_gap*0.5
+    let r=p.rows.to_f32()
+    let c=p.columns.to_f32()
+    Piece{start:(column.to_f32()+inset)/c,stop:(column.to_f32()+1.0-inset)/c,
+        low:(row.to_f32()+inset)/r,high:(row.to_f32()+1.0-inset)/r,
+        columns:std.num.max(6,(p.span/(7.5*c)).to_u64()),rows:std.num.max(5,20/p.rows),closed:false}
+}
+
+priv fn seam_rows(p:Pattern,piece:Piece) -> Vec<f32> {
+    let levels:Vec<f32>=[piece.low,piece.high]
+    for i in 1..piece.rows {
+        levels.push(piece.low+(piece.high-piece.low)*i.to_f32()/piece.rows.to_f32())
+    }
+    for j in 1..(p.profile.len()/2-1) {
+        let x=(p.profile[2*j]-cut_start(p))/(cut_stop(p)-cut_start(p))
+        if x>piece.low && x<piece.high {levels.push(x)}
+    }
+    for trim in p.trims {
+        if trim.low>piece.low && trim.low<piece.high {levels.push(trim.low)}
+        if trim.high>piece.low && trim.high<piece.high {levels.push(trim.high)}
+    }
+    levels.sort_by { a,b => if a<b {.Less} else if a>b {.Greater} else {.Equal} }
+    let result:Vec<f32>=[piece.low]
+    for t in levels {
+        if t-result[result.len()-1]>0.0015 && piece.high-t>0.0015 {result.push(t)}
+    }
+    result.push(piece.high)
+    if p.zone<SKIRT {return result}
+    let reversed:Vec<f32>=[]
+    for i in 0..result.len() {reversed.push(result[result.len()-1-i])}
+    reversed
+}
+
+priv fn fold_phase(p:Pattern,u:f32,t:f32) -> f32 {
+    (u*6.2831853+t*p.twist*0.017453293)*p.folds.to_f32()
+}
+priv fn cloth_point(p:Pattern,r:Section,u:f32,t:f32,padding:f32) -> Point {
+    let a=(p.center+(u-0.5)*p.span)*0.017453293
+    let lift=if p.waves==0 {0.0} else {0.5*p.hem*t*t*(1.0-std.f32.cos(6.2831853*u*p.waves.to_f32()))}
+    let depth=p.start_depth+(p.end_depth-p.start_depth)*t
+    let fold=if p.folds==0 {0.0} else {
+        let phase=fold_phase(p,u,t)
+        depth*(0.5-0.5*std.f32.cos(phase))
+    }
+    xyz((r.w+fold+padding)*std.f32.sin(a),r.y+lift,r.z+(r.d+fold+padding)*std.f32.cos(a))
+}
+priv fn cloth_world(b:Body,side:f32,q:Point) -> Point {
+    if side==0.0 {return q}
+    let c=std.f32.cos(b.angle)
+    let s=side*std.f32.sin(b.angle)
+    plus(arm_pivot(b,side),xyz(q.x*c-q.y*s,q.x*s+q.y*c,q.z))
+}
+priv fn stitch_row(mut m:Mesh,b:Body,d:Draft,r:Section) {
+    if d.side==0.0 {bind_trunk(mut m,b)
+        return}
+    let delta= -r.y/b.arms
+    let id=limb_start(d.side)
+    if delta<9.0 {bind_to(mut m,id+1,0.42+0.58*ramp(delta,-2.5,9.0))}
+    else if delta>38.0 {bind_to(mut m,id+3,ramp(delta,42.6,49.5))}
+    else {bind_to(mut m,id+2,ramp(delta,19.0,29.4))}
+}
+
+priv fn fabric_color(p:Pattern,t:f32,edge:bool) -> u64 {
+    if edge && p.rows>0 {return p.rim}
+    for trim in p.trims {if t>=trim.low && t<=trim.high {return trim.paint}}
+    p.paint
+}
+
+priv fn stitch_quad(mut m:Mesh,a:u64,b:u64,c:u64,d:u64,color:u64) {
+    face(mut m,a,b,c,color)
+    face(mut m,a,c,d,color)
+}
+priv fn sew_panel(mut m:Mesh,b:Body,p:Pattern,d:Draft,piece:Piece) {
+    let first=m.points.len()
+    let levels=seam_rows(p,piece)
+    let rows=levels.len()
+    let cols=piece.columns+if piece.closed {0} else {1}
+    let count=cols*rows
+    let cells:Vec<u64>=[]
+    for layer in 0..2 {
+        for j in 0..rows {
+            let t=levels[j]
+            let r=section_at(d,t)
+            let v=j.to_f32()/(rows-1).to_f32()
+            for i in 0..cols {
+                let k=i.to_f32()/piece.columns.to_f32()
+                let u=piece.start+(piece.stop-piece.start)*k
+                let emboss=if p.rows>0 {0.36*std.f32.sin(k*3.14159265)*std.f32.sin(v*3.14159265)} else {0.0}
+                let pad=if layer==0 {p.thickness+emboss} else {0.0}
+                if p.folds!=0 && layer==0 {
+                    let depth=p.start_depth+(p.end_depth-p.start_depth)*t
+                    let valley=0.5+0.5*std.f32.cos(fold_phase(p,u,t))
+                    let occlusion=std.f32.min(0.32,0.16*depth)*valley*valley
+                    m.creases.push(Crease{vertex:m.points.len(),factor:1.0-occlusion})
+                }
+                m.points.push(cloth_world(b,d.side,cloth_point(p,r,u,t,pad)))
+            }
+            stitch_row(mut m,b,d,r)
+        }
+    }
+    for j in 0..(rows-1) {
+        for i in 0..piece.columns {
+            let a=first+j*cols+i
+            let h=first+j*cols+(i+1)%cols
+            let edge=j==0 || j+2==rows || i==0 || i+1==piece.columns
+            let color=fabric_color(p,(levels[j]+levels[j+1])*0.5,edge)
+            cells.push(m.faces.len())
+            stitch_quad(mut m,a,h,h+cols,a+cols,color)
+            stitch_quad(mut m,a+count,a+cols+count,h+cols+count,h+count,p.lining)
+            if j==0 {stitch_quad(mut m,a+count,h+count,h,a,color)}
+            if j+2==rows {stitch_quad(mut m,h+cols+count,a+cols+count,a+cols,h+cols,color)}
+            if !piece.closed {
+                if i==0 {stitch_quad(mut m,a+cols+count,a+count,a,a+cols,color)}
+                if i+1==piece.columns {stitch_quad(mut m,h+count,h+cols+count,h+cols,h,color)}
+            }
+        }
+    }
+    embroider(mut m,p,piece,levels,cells)
+    let cm=b.height/17000.0
+    let thigh=cm*std.f32.max(9.91*b.hips,9.21*b.thighs)
+    let calf=cm*6.47
+    m.panels.push(SewnPanel{piece,skirt:p.zone==SKIRT,thigh,calf,cut:d.index,side:d.side,first,cols,rows,closed:piece.closed})
+}
+
+priv fn sew_outfit(mut m:Mesh,b:Body,cuts:Vec<Pattern>) {
+    let drafts=fit_outfit(b,cuts)
+    for d in drafts {
+        let p=cuts[d.index]
+        for j in 0..std.num.max(1,p.rows) {
+            for i in 0..std.num.max(1,p.columns) {
+                sew_panel(mut m,b,p,d,cut_piece(p,j,i))
+            }
+        }
+    }
+}
+
+priv fn valid_actor_scaled(m:Mesh,paints:u64) -> bool {
+    for f in m.faces {if f.paint>=paints || length3(f.normal)<0.99 {return false}}
+    for w in m.weights {if w.joint>=BONE_COUNT || !(w.weight>=0.0 && w.weight<=1.0) {return false}}
+    true
+}

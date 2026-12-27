@@ -1,0 +1,12 @@
+namespace forge
+
+test "Bezier handle drags override only the chosen channel" {
+    let e=new_editor()
+    let a=demo_motion()
+    e.line.local=true
+    graph_input(mut e,mut a,382,880,true)
+    graph_input(mut e,mut a,332,814,false)
+    assert a.keys[1].curves[14].mode==3
+    assert a.keys[1].curves[14].x1<0.1
+    assert a.keys[1].curves[MASTER].x1==0.25
+}

@@ -1,0 +1,147 @@
+namespace forge
+
+// A single edge cache spans the whole grid, including diagonals shared by
+// adjacent tetrahedra. This welds the extracted boundary without epsilon merges.
+priv struct IsoMesh { mesh:Mesh, vertices:Map<u64,u64>, paint:u64 }
+priv fn crossing(g:Grid,field:Vec<f32>,a:u64,b:u64,mut iso:IsoMesh) -> u64 {
+    let key=std.num.min(a,b)*field.len()+std.num.max(a,b)
+    if iso.vertices.lookup(key) is .Some(id) {return id}
+    let id=iso.mesh.points.len()
+    let t=std.num.clamp(field[a]/(field[a]-field[b]),0.08,0.92)
+    iso.mesh.points.push(blend3(lattice_point(g,a),lattice_point(g,b),t))
+    iso.vertices.insert(key,id)
+    id
+}
+
+priv fn contour_tri(mut iso:IsoMesh,a:u64,b:u64,c:u64,outside:Point) fails {DslError} {
+    let p=iso.mesh.points[a]
+    let n=cross(sub(iso.mesh.points[b],p),sub(iso.mesh.points[c],p))
+    let color=iso.paint
+    if dot3(n,outside)>0.0 {triangle(mut iso.mesh,a,b,c,color)?}
+    else {triangle(mut iso.mesh,a,c,b,color)?}
+}
+priv fn polygonize(g:Grid,field:Vec<f32>,ids:[u64;4],mut iso:IsoMesh) fails {DslError} {
+    let inside:Vec<u64>=[]
+    let outside:Vec<u64>=[]
+    for id in ids {
+        if field[id]<0.0 {inside.push(id)} else {outside.push(id)}
+    }
+    if inside.is_empty() || outside.is_empty() {return}
+    let i=inside[0]
+    let o=outside[0]
+    let dir=sub(lattice_point(g,o),lattice_point(g,i))
+    let a=crossing(g,field,i,o,mut iso)
+    if inside.len()==2 {
+        let b=crossing(g,field,i,outside[1],mut iso)
+        let c=crossing(g,field,inside[1],outside[1],mut iso)
+        let d=crossing(g,field,inside[1],o,mut iso)
+        contour_tri(mut iso,a,b,c,dir)?
+        contour_tri(mut iso,a,c,d,dir)?
+    } else {
+        let single=if inside.len()==1 {i} else {o}
+        let others=if inside.len()==1 {outside} else {inside}
+        let b=crossing(g,field,single,others[1],mut iso)
+        let c=crossing(g,field,single,others[2],mut iso)
+        contour_tri(mut iso,a,b,c,dir)?
+    }
+}
+
+priv fn contour(g:Grid,field:Vec<f32>,paint:u64,limit:u64) -> Mesh fails {DslError} {
+    let iso=IsoMesh{mesh:empty_mesh(),vertices:Map.new(),paint}
+    let y=g.nx
+    let z=y*g.ny
+    let ring:[u64;6]=[1,1+y,y,y+z,z,1+z]
+    let opposite=1+y+z
+    for k in 0..(g.nz-1) {
+        for j in 0..(g.ny-1) {
+            for i in 0..(g.nx-1) {
+                let a=k*z+j*y+i
+                let b=a+opposite
+                let sign=field[a]<0.0
+                if (field[b]<0.0)==sign && (field[a+1]<0.0)==sign && (field[a+y]<0.0)==sign &&
+                    (field[a+z]<0.0)==sign && (field[b-1]<0.0)==sign && (field[b-y]<0.0)==sign && (field[b-z]<0.0)==sign {continue}
+                for r in 0..6 {polygonize(g,field,[a,a+ring[r],a+ring[(r+1)%6],b],mut iso)?}
+                if iso.mesh.points.len()>limit {fail DslError{message:"boolean output too large, lower resolution"}}
+            }
+        }
+    }
+    if iso.mesh.faces.is_empty() {fail DslError{message:"boolean result is empty at this resolution"}}
+    if !closed_surface(iso.mesh) {fail DslError{message:"boolean boundary did not close"}}
+    relax_contour(mut iso.mesh,g.step)
+    move iso.mesh
+}
+
+// Reduce lattice steps around curved cuts. Limit displacement to a fraction
+// of one cell and keep the original pass if any triangle would fold over.
+priv fn relax_contour(mut m:Mesh,h:f32) {
+    let n=m.points.len()
+    let original=m.points.clone()
+    for _ in 0..3 {
+        let sum=Vec.filled<Point>(n,xyz(0.0,0.0,0.0))
+        let count=Vec.filled<u64>(n,0)
+        for f in m.faces {
+            collect(mut sum,f.a,m.points[f.b])
+            collect(mut sum,f.b,m.points[f.c])
+            collect(mut sum,f.c,m.points[f.a])
+            count[f.a]+=1
+            count[f.b]+=1
+            count[f.c]+=1
+        }
+        for i in 0..n {
+            let target=blend3(m.points[i],times(sum[i],1.0/count[i].to_f32()),0.46)
+            let offset=sub(target,original[i])
+            let d=length3(offset)
+            sum[i]=if d>0.38*h {plus(original[i],times(offset,0.38*h/d))} else {target}
+        }
+        for f in m.faces {
+            let normal=cross(sub(sum[f.b],sum[f.a]),sub(sum[f.c],sum[f.a]))
+            if dot3(normal,f.normal)<0.000003 {return}
+        }
+        m.points=move sum
+        for f in mut m.faces {
+            let a=m.points[f.a]
+            f.normal=unit(cross(sub(m.points[f.b],a),sub(m.points[f.c],a)))
+        }
+    }
+}
+
+priv fn solid_op(kind:str) -> bool {kind=="union" || kind=="subtract" || kind=="intersect"}
+
+priv fn solid_mesh(parts:Vec<Mesh>,op:str,res:u64,paint:u64,mut fuel:u64) -> Mesh fails {DslError} {
+    if parts.len()<2 || parts.len()>16 {fail DslError{message:"a boolean block requires 2..16 solid operands"}}
+    let g=volume_grid(parts,res)?
+    let n=g.nx*g.ny*g.nz
+    let cost=(parts.len()+1)*n/8
+    if cost>fuel {fail DslError{message:"boolean grid exceeds work limit, lower resolution"}}
+    fuel-=cost
+    let quota=std.num.min(4000000,fuel*48)
+    let before=quota
+    let field=mesh_field(parts[0],g,mut quota)?
+    for j in 1..parts.len() {
+        let operand=mesh_field(parts[j],g,mut quota)?
+        for i in 0..n {
+            let x=field[i]
+            let y=operand[i]
+            field[i]=if op=="union" {std.f32.min(x,y)} else if op=="intersect" {std.f32.max(x,y)} else {std.f32.max(x,-y)}
+        }
+    }
+    fuel-=(before-quota)/48
+    contour(g,field,paint,std.num.min(60000,fuel))?
+}
+
+priv fn resolve_solid(mut run:Expansion,first:u64,cmd:Instruction,res:f32,paints:Vec<str>) fails {DslError} {
+    if res<10.0 || res>56.0 || res!=std.f32.floor(res) {fail DslError{message:"boolean resolution must be an integer 10..56"}}
+    let paint=lookup_id(paints,cmd.label)
+    if paint==std.u64.MAX {fail DslError{message:"unknown boolean material ${cmd.label}"}}
+    let parts:Vec<Mesh>=[]
+    for i in first..run.shapes.len() {
+        let shape=run.shapes[i]
+        if shape.kind=="band" {fail DslError{message:"fitted bands are not solid operands"}}
+        let m=empty_mesh()
+        build_shape(mut m,shape,paint)
+        parts.push(move m)
+    }
+    run.shapes.truncate(first)
+    let result=solid_mesh(parts,cmd.kind,res.to_u64(),paint,mut run.fuel)?
+    push_generated(mut run,move result,local_frame(),paint)?
+}

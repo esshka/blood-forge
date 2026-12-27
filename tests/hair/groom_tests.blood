@@ -1,0 +1,137 @@
+namespace forge
+
+test "hair parts reuse local expressions, named arguments, iteration and shared libraries" {
+    let library="Parts/2\npart twist(side, h=42)\nbraid hair at=(side * 9),16,-6 length=h accent=shadow fabric=cord\nend\npart pair(n)\nrepeat i in 0..2\nemit twist(2*i-1,h=n)\nend\nend"
+    let src="Forge/3\nname=Iris\nparam drop = 45 in 30..65\nuse Locks.parts\nfabric cord\ngroom pair(drop)"
+    let msg=""
+    let .Some(d)=procedural(src,[Source{file:"Locks.parts",data:library}],["--param","drop=55"],mut msg) else {assert false
+        return}
+    assert d.plan.layers.len()==2 && d.plan.layers[1].fabric=="cord"
+    let p=d.plan.layers[0].points.get("at") ?? xyz(0.0,0.0,0.0)
+    assert p.x== -9.0 && p.y==16.0
+    assert (d.plan.layers[1].values.get("length") ?? 0.0)==55.0
+    assert d.plan.patterns.is_empty()
+}
+
+test "invalid hair options, materials and expansion sizes fail at the recipe" {
+    for line in ["strand hair width=0","tail hair count=2.5","mane hair count=33","curl hair at=0,0",
+        "braid hair fabric=ghost","strand hair seed=2","bangs hair count=2 count=3","scalp hair\nscalp hair",
+        "braid hair accent=ghost","strand hair to=0,2,3 length=40","strand hair\noval hair 0 0 0 1 1 1",
+        "repeat i in 0..4\ntail hair count=30\nend","mirror x\ntail hair\nend"] {
+        let msg=""
+        let design=parse_design("Forge/3\nname=Test\npart cut\n$line\nend\ngroom cut",mut msg)
+        assert design is .None && msg.contains("line")
+    }
+}
+
+priv fn salon_probe(seed:u64) -> Design {
+    let src="Forge/3\nname=GroomTest\nhead=116\nfabric fine\nfabric rope\nsimulate hair fine\npart locks\nscalp hair volume=1.04\nbangs hair count=6 fabric=rigid\nmane shadow count=7 seed=$seed\ntail hair count=5 tie=gold spread=13\nstrand hair at=7,19,5 via=10,12,7 via2=9,4,10 to=14,-6,13\nbraid hair accent=shadow turns=3.5 fabric=rope\ncurl hair turns=-2 radius=2.4\nend\ngroom locks"
+    let msg=""
+    let .Some(d)=parse_design(src,mut msg) else {assert false
+        return base_design()}
+    d
+}
+
+test "hair meshes close every ring, follow head scale and disappear with the hair toggle" {
+    let d=salon_probe(8)
+    let b=measure(d.body)
+    let mesh=d.plan.groom
+    assert closed_surface(mesh) && mesh.guides.len()==21
+    let head=elf_head(d,true)
+    let hidden=elf_head(d,false)
+    assert head.points.len()-hidden.points.len()==mesh.points.len() && hidden.guides.is_empty()
+    let m=actor_mesh(d,b,true)
+    assert m.guides.len()==21 && closed_surface(m)
+    let guide=m.guides[19]
+    assert guide.stride==30 && guide.fabric==1
+    let origin=xyz(0.0,b.chin,0.0)
+    let root=plus(origin,times(xyz(0.0,18.0,-11.0),b.head))
+    assert length3(sub(guide.axis[guide.axis.len()-1],times(root,b.height/17000.0)))<0.00001
+    assert m.weights[guide.first].joint==HEAD
+}
+
+test "seeded lock variation is repeatable and a braid winds around its guide" {
+    let a=salon_probe(1)
+    let b=salon_probe(1)
+    let c=salon_probe(2)
+    let mesh=a.plan.groom
+    let changed=false
+    for i in 0..mesh.points.len() {
+        assert length3(sub(mesh.points[i],b.plan.groom.points[i]))==0.0
+        if length3(sub(mesh.points[i],c.plan.groom.points[i]))>0.1 {changed=true}
+    }
+    assert changed
+    let g=mesh.guides[19]
+    for j in 0..g.axis.len() {
+        let center=xyz(0.0,0.0,0.0)
+        for lane in 0..3 {
+            let k=g.first+j*30+lane*10
+            center=plus(center,blend3(mesh.points[k],mesh.points[k+5],0.5))
+        }
+        assert length3(sub(times(center,1.0/3.0),g.axis[j]))<0.0001
+    }
+}
+
+test "XPBD moves authored guides while rigid bangs, roots and woven sections stay intact" {
+    let d=salon_probe(42)
+    let b=measure(d.body)
+    let m=actor_mesh(d,b,true)
+    let a=starter_motion(d)
+    let rest=m.points.clone()
+    let sim=simulation(m,rest,d.plan.physics)
+    assert sim.cages.len()==15 && sim.count==195
+    assert actor_mesh(d,b,false).swatches.is_empty()
+    let e=new_editor()
+    e.params=d.body.clone()
+    sim.weather.wind=xyz(-4.0,1.0,0.0)
+    seek(mut a,18.0)
+    let rig=skeleton(b,angle_frame(a))
+    let _=solve_contacts(m.weights,rest,mut rig,a)
+    apply_skin(mut m,rest,rig,true)
+    let skin=m.points.clone()
+    pose_cloth(mut sim,mut m,rest,rig,e,mut a)
+    assert valid_actor(m,d.colors.len(),rig.len())
+    for g in m.guides {
+        let end=g.first+g.stride*g.axis.len()
+        for i in (end-g.stride)..end {assert length3(sub(m.points[i],skin[i]))==0.0}
+        if g.fabric==std.u64.MAX {
+            for i in g.first..end {assert length3(sub(m.points[i],skin[i]))==0.0}
+        } else {
+            assert length3(sub(m.points[g.first],skin[g.first]))>0.00001
+        }
+        for j in 0..g.axis.len() {
+            let k=g.first+j*g.stride
+            let other=k+g.stride-5
+            let old=length3(sub(skin[k],skin[other]))
+            assert std.f32.abs(old-length3(sub(m.points[k],m.points[other])))<0.000001
+        }
+    }
+}
+
+test "the groom view frames the whole head and keeps hair capture separate" {
+    let d=salon_probe(32)
+    let b=measure(d.body)
+    let m=actor_mesh(d,b,true)
+    let e=new_editor()
+    e.params=d.body.clone()
+    inspect_groom(mut e,m)
+    assert e.focus==5
+    let rig=skeleton(b,Vec.filled<f32>(CHANNELS,0.0))
+    let camera=sheet_camera(m,rig,0.0,false,true)
+    for i in 0..m.points.len() {
+        if m.weights[i].joint!=HEAD {continue}
+        let p=m.points[i]
+        assert std.f32.abs(p.y-e.target.y)<0.5*span(e)
+        assert std.f32.abs(p.x-camera.tx)<camera.fov*0.41
+        assert std.f32.abs(p.y-camera.ty)<camera.fov*0.5
+    }
+    assert check_flags(["--character","GroomTest.forge","--hair-view","--motion"]).is_empty()
+}
+
+test "collapsed curves and excessive tessellation return diagnostics before rendering" {
+    for row in ["strand hair at=8,14,6 to=8,14,6","repeat i in 0..2\nmane hair count=32 turns=9\nend"] {
+        let msg=""
+        let result=parse_design("Forge/3\nname=Test\npart cut\n$row\nend\ngroom cut",mut msg)
+        assert result is .None && msg.contains("line")
+    }
+}

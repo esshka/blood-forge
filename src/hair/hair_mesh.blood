@@ -1,0 +1,123 @@
+namespace forge
+
+// One guide can carry an entire braid. Ring vertices are interleaved by
+// station, so every woven lane receives exactly the same physical frame.
+priv struct HairGuide {
+    first:u64, stride:u64, axis:Vec<Point>, pin:f32, fabric:u64
+}
+
+priv fn add_scalp(mut m:Mesh,layers:Vec<HairLayer>,paints:Vec<str>) {
+    let volume:f32=1.0
+    let top=HAIR
+    let back=INDIGO
+    for h in layers {
+        if h.kind!="scalp" {continue}
+        volume=hair_number(h,"volume",1.0)
+        top=lookup_id(paints,h.paint)
+        if !h.accent.is_empty() {back=lookup_id(paints,h.accent)}
+    }
+    hair_cap(mut m)
+    for point in mut m.points {
+        point.x*=volume
+        point.z=(point.z+1.6)*volume-1.6
+        point.y=12.0+(point.y-12.0)*(0.6+0.4*volume)
+    }
+    for f in mut m.faces {f.paint=if f.paint==HAIR {top} else {back}}
+}
+
+priv fn lock_steps(h:HairLayer) -> u64 {
+    let turns=std.f32.abs(hair_number(h,"turns",if h.kind=="braid" {3.0} else {2.25}))
+    let loops=if h.kind=="braid" || h.kind=="curl" {turns*1.5} else {turns}
+    12*std.num.max(2,std.f32.ceil(loops).to_u64())
+}
+
+priv fn lock_width(h:HairLayer,t:f32,index:u64) -> f32 {
+    let base=if h.kind=="mane" {4.6} else if h.kind=="tail" {3.9}
+        else if h.kind=="braid" {2.5} else if h.kind=="bangs" {3.65} else {2.8}
+    let width=hair_number(h,"width",base)
+    let taper=hair_number(h,"taper",if h.kind=="bangs" {0.14} else {0.075})
+    let variation=if h.count>1 {1.0+0.38*lock_variation(h,index,4.0)} else {1.0}
+    let narrow=if h.kind=="tail" {0.36} else if h.kind=="braid" {0.74} else {0.58}
+    let root=narrow+(1.0-narrow)*ramp(t,0.0,0.24)
+    let tip=1.0-(1.0-taper)*ramp(t,if h.kind=="braid" {0.78} else {0.54},1.0)
+    0.5*width*root*tip*variation
+}
+
+priv fn lock_material(h:HairLayer,paints:Vec<str>,config:Dynamics) -> (u64,u64,u64) {
+    let paint=lookup_id(paints,h.paint)
+    let accent=if h.accent.is_empty() {paint} else {lookup_id(paints,h.accent)}
+    let fabric=if h.fabric=="rigid" {std.u64.MAX}
+        else if !h.fabric.is_empty() {lookup_id(config.names,h.fabric)}
+        else {config.targets.get("hair") ?? std.u64.MAX}
+    (paint,accent,fabric)
+}
+
+priv fn lock_faces(mut m:Mesh,base:u64,stride:u64,rows:u64,paint:u64,accent:u64,braid:bool) fails {DslError} {
+    let end=base+stride*(rows-1)
+    for i in 1..9 {
+        triangle(mut m,base,base+i+1,base+i,paint)?
+        triangle(mut m,end,end+i,end+i+1,paint)?
+    }
+    for row in 1..rows {
+        let offset=base+(row-1)*stride
+        let u=row.to_f32()/(rows-1).to_f32()
+        for i in 0..10 {
+            let a=offset+i
+            let b=offset+(i+1)%10
+            let streak= !braid && ((i==8 && u>0.49 && u<0.66) || (i==7 && u>0.51 && u<0.59))
+            quad(mut m,a,b,b+stride,a+stride,if streak {accent} else {paint})?
+        }
+    }
+}
+
+priv fn generate_lock(mut m:Mesh,h:HairLayer,index:u64,paints:Vec<str>,config:Dynamics) fails {DslError} {
+    let (paint,accent,fabric)=lock_material(h,paints,config)
+    let curve=styled_path(h,index)
+    let steps=lock_steps(h)
+    let braid=h.kind=="braid"
+    let lanes:u64=if braid {3} else {1}
+    let stride=lanes*10
+    if m.points.len()+(steps+1)*stride>60000 {fail DslError{message:"hair exceeds 60000 vertices"}}
+    if index==0 && !h.tie.is_empty() {
+        let r=if braid {2.25} else {2.75}
+        oval(mut m,curve.root,xyz(r,r*0.96,r),0.0,lookup_id(paints,h.tie))
+    }
+    let guide=path_samples(h,curve,steps)?
+    let axes=hair_frames(guide)?
+    let first=m.points.len()
+    let volume=hair_number(h,"volume",1.0)
+    let depth=if h.kind=="bangs" {0.38} else if braid {0.82} else {0.69}
+    for _ in 0..((steps+1)*stride) {m.points.push(xyz(0.0,0.0,0.0))}
+    for lane in 0..lanes {
+        let base=first+lane*10
+        let path=offset_path(h,guide,axes,index,lane)
+        let frames=hair_frames(path)?
+        for i in 0..=steps {
+            let t=1.0-i.to_f32()/steps.to_f32()
+            let width=lock_width(h,t,index)
+            let a=times(frames[i].across,width)
+            let b=times(frames[i].normal,width*depth*volume)
+            for j in 0..10 {
+                let angle=j.to_f32()*0.62831853
+                let radial=plus(times(a,std.f32.cos(angle)),times(b,std.f32.sin(angle)))
+                m.points[base+i*stride+j]=plus(path[i],radial)
+            }
+        }
+        let color=if braid && lane==1 {accent} else {paint}
+        lock_faces(mut m,base,stride,steps+1,color,accent,braid)?
+    }
+    let pin=hair_number(h,"pin",if h.kind=="bangs" {0.75} else if h.kind=="mane" {0.33} else {0.17})
+    m.guides.push(HairGuide{first,stride,axis:move guide,pin,fabric})
+}
+
+priv fn make_groom(w:Wardrobe,mut source:str) -> Mesh fails {DslError} {
+    let mesh=empty_mesh()
+    add_scalp(mut mesh,w.layers,w.paints)
+    for h in w.layers {
+        if h.kind=="scalp" {continue}
+        source=h.source.clone()
+        for i in 0..h.count {generate_lock(mut mesh,h,i,w.paints,w.physics)?}
+    }
+    if mesh.points.len()>60000 {fail DslError{message:"hair exceeds 60000 vertices"}}
+    mesh
+}

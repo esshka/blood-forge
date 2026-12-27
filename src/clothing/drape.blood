@@ -1,0 +1,63 @@
+namespace forge
+
+// Pose-driven drape. Map vertical distance down the rest leg onto its solved
+// hip/knee chain. Ignore axial twist so turning a foot cannot twist the skirt.
+priv fn leg_pull(p:Point,rig:Vec<Bone>,leg:u64) -> Point {
+    let thigh=rig[leg]
+    let knee=rig[leg+1]
+    let ankle=rig[leg+2]
+    let above=p.y>=knee.rest.y
+    let a=if above {thigh} else {knee}
+    let b=if above {knee} else {ankle}
+    let k=std.num.clamp((a.rest.y-p.y)/(a.rest.y-b.rest.y),0.0,1.0)
+    let rest=blend3(a.rest,b.rest,k)
+    let posed=blend3(a.pivot,b.pivot,k)
+    sub(posed,move_point(rig[PELVIS],rest))
+}
+
+// Tapered capsules are evaluated in solved space. Work from the inner sheet
+// and transfer the displacement to its paired outer vertex, preserving the hem.
+priv fn leg_clearance(p:Point,rig:Vec<Bone>,leg:u64,panel:SewnPanel) -> Point {
+    let q=p
+    for j in leg..(leg+2) {
+        let start=rig[j].pivot
+        let line=sub(rig[j+1].pivot,start)
+        let t=std.num.clamp(dot3(sub(q,start),line)/dot3(line,line),0.0,1.0)
+        let radius=if j==leg {panel.thigh-(panel.thigh-panel.calf)*ramp(t,0.25,0.94)} else {panel.calf}
+        let normal=sub(q,plus(start,times(line,t)))
+        let dist=length3(normal)
+        if dist>0.00001 && dist<radius {q=plus(q,times(normal,(radius-dist)/dist))}
+    }
+    q
+}
+
+priv fn skirt_travel(p:Point,lining:Point,rig:Vec<Bone>,panel:SewnPanel) -> Point {
+    let hip=rig[PELVIS].rest.y
+    let pelvis=rig[PELVIS].rotation
+    let k=ramp(hip-p.y,-0.026*hip,0.195*hip)
+    if k<=0.0 {return xyz(0.0,0.0,0.0)}
+    let left=leg_pull(p,rig,25)
+    let right=leg_pull(p,rig,48)
+    let delta=rotate(inverse(pelvis),sub(left,right))
+    let front=ramp(p.z,-0.07*hip,0.07*hip)*2.0-1.0
+    let bias=0.60*front*std.num.clamp(delta.z,-0.20*hip,0.20*hip)
+    let side=ramp(p.x+bias,-0.15*hip,0.15*hip)
+    let travel=times(blend3(right,left,side),k*0.94)
+    let inner=plus(lining,travel)
+    let clear=leg_clearance(leg_clearance(inner,rig,25,panel),rig,48,panel)
+    travel=plus(travel,times(sub(clear,inner),ramp(hip-p.y,0.0,0.078*hip)))
+    travel
+}
+
+priv fn drape_skirts(mut m:Mesh,rest:Vec<Point>,rig:Vec<Bone>) {
+    for panel in m.panels {
+        if !panel.skirt {continue}
+        let count=panel.cols*panel.rows
+        for i in panel.first..(panel.first+count) {
+            let travel=skirt_travel(rest[i],m.points[i+count],rig,panel)
+            // The lining and exterior share displacement at every seam.
+            m.points[i]=plus(m.points[i],travel)
+            m.points[i+count]=plus(m.points[i+count],travel)
+        }
+    }
+}

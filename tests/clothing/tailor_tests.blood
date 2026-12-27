@@ -1,0 +1,19 @@
+namespace forge
+
+test "graded sleeves and layered patterns use current measurements and covered arcs" {
+    let msg=""
+    let src="Forge/3\nname=Test\npart jacket\npattern bodice cloth\nprofile 10 1 90 2\narc 0 130\nfolds 8 0.5 1 0\nend\npattern bodice steel\nprofile 25 0 80 0\narc 0 105\nend\npattern bodice gold\nprofile 25 0 80 0\narc 180 105\nend\npattern sleeves lining\nprofile 2 1 100 1\nend\nend\nwear jacket"
+    let .Some(d)=parse_design(src,mut msg) else {assert false
+        return}
+    let cuts=d.plan.patterns
+    let small=fit_outfit(measure(minima()),cuts)
+    let large=fit_outfit(measure(maxima()),cuts)
+    assert small.len()==5 && large[3].side==1.0 && large[4].side== -1.0
+    assert large[0].sections[70].w>small[0].sections[70].w
+    assert large[3].sections[90].y<small[3].sections[90].y
+    assert large[3].sections[90].w>small[3].sections[90].w
+    for i in 0..=100 {
+        assert large[1].outer[i]>large[2].outer[i]+1.5
+        assert large[3].sections[i].w==large[4].sections[i].w
+    }
+}

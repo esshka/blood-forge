@@ -1,0 +1,79 @@
+namespace forge
+
+// Use the editor's projection, press and drag paths to create key B. Re-evaluate
+// from the bind mesh on every frame, exactly as for an interactive timeline.
+priv fn ik_shot(mut e:Editor,mut a:Motion,shot:u64) {
+    e=new_editor()
+    a=new_motion()
+    a.keys[1].angles=neutral()
+    let rig=skeleton(measure(e.params),angle_frame(a))
+    a.overlay=true
+    select_key(mut a,1)
+    if shot==0 || shot==2 {
+        let arm=shot==0
+        e.yaw=if arm { -0.68} else {0.84}
+        let slot:u64=if arm {0} else {2}
+        let p=project(e,rig[effector(slot)].pivot)
+        let x=p.x.to_i32()
+        let y=p.y.to_i32()
+        let hit=hit_handle(e,rig,x,y)
+        assert hit==slot
+        start_handle(mut e,mut a,rig,hit,x,y)
+        if arm {
+            drag_handle(mut e,mut a,rig,x+84,y-144,5.0,false)
+            drag_handle(mut e,mut a,rig,x+84,y-144, -8.0,true)
+            grip(mut a.keys[1].angles,0,-1)
+            choose_bone(mut a,8)
+        } else {
+            lock_foot(mut a,rig,1,true)
+            drag_handle(mut e,mut a,rig,x-60,y-100,3.0,false)
+            choose_bone(mut a,26)
+        }
+        e.grab=idle_grab()
+    } else {
+        lock_foot(mut a,rig,0,true)
+        lock_foot(mut a,rig,1,true)
+        a.keys[1].angles=preset(4)
+        choose_bone(mut a,26)
+        if shot==3 {
+            inspect_part(mut e,3)
+            a.overlay=false
+        }
+        e.yaw=1.08
+    }
+}
+
+test "IK review clips hit the saved drag points and hold every support throughout" {
+    let b=measure(defaults())
+    let m=avatar(b,true)
+    let rest=m.points.clone()
+    let e=new_editor()
+    let a=new_motion()
+    for shot in 0..3 {
+        ik_shot(mut e,mut a,shot)
+        let .Some(copy)=parse_motion(pack_motion(a)) else {assert false
+            return}
+        a=move copy
+        for frame in 0..17 {
+            a.time=frame.to_f32()/16.0
+            let rig=skeleton(b,angle_frame(a))
+            let residual=solve_contacts(m.weights,rest,mut rig,a)
+            assert residual<0.0001
+            apply_skin(mut m,rest,rig,true)
+            for i in 0..4 {
+                let id=effector(i)
+                if locked(a,i) {
+                    assert length3(sub(rig[id].pivot,a.pins[i-2].p))<0.0001
+                    for j in 0..m.points.len() {
+                        if m.weights[j].joint==id+1 && rest[j].y<0.00001 {
+                            assert length3(sub(rest[j],m.points[j]))<0.0001
+                        }
+                    }
+                }
+                if frame==16 && a.keys[1].targets[i].enabled {
+                    assert length3(sub(a.keys[1].targets[i].p,rig[id].pivot))<0.0001
+                }
+            }
+        }
+    }
+}

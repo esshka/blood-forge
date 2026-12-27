@@ -1,0 +1,7 @@
+namespace forge
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { Ray, std.sys.Host } {
+        return studio(std.os.args())?
+    }
+}

@@ -1,0 +1,48 @@
+Package {
+    name: "forge"
+    version: "0.15.0"
+    entry: "forge.main"
+    ffi: Ffi {
+        symbols: ["SetConfigFlags",
+                  "InitAudioDevice","IsAudioDeviceReady","CloseAudioDevice",
+                  "LoadMusicStream","IsMusicValid","UnloadMusicStream","PlayMusicStream",
+                  "UpdateMusicStream","StopMusicStream","SeekMusicStream","SetMusicPitch",
+                  "GetMusicTimeLength","GetMusicTimePlayed",
+                  "LoadRenderTexture","UnloadRenderTexture","BeginTextureMode","EndTextureMode","DrawTextureRec",
+                  "LoadFontEx","UnloadFont","DrawTextEx","DrawLine",
+                  "BeginScissorMode","EndScissorMode","IsMouseButtonPressed",
+                  "SetTraceLogLevel",
+                  "InitWindow",
+                  "IsWindowReady",
+                  "CloseWindow",
+                  "WindowShouldClose",
+                  "SetTargetFPS",
+                  "GetFrameTime",
+                  "IsKeyPressed",
+                  "IsKeyDown",
+                  "IsMouseButtonDown",
+                  "GetMouseX",
+                  "GetMouseY",
+                  "GetMouseWheelMove",
+                  "BeginDrawing",
+                  "EndDrawing",
+                  "ClearBackground",
+                  "DrawRectangleGradientV",
+                  "DrawRectangleGradientH",
+                  "DrawRectangle",
+                  "DrawCircle","DrawEllipse","SetTextureFilter","DrawTexturePro",
+                  "LoadImageFromTexture","ExportImage","UnloadImage","DrawRing",
+                  "DrawText",
+                  "BeginMode3D",
+                  "EndMode3D",
+                  "rlBegin","rlDrawRenderBatchActive",
+                  "rlEnd",
+                  "rlColor4ub",
+                  "rlVertex3f",
+                  "TakeScreenshot"]
+        windows: Link {
+            lib_dirs: [".deps/raylib-6.2_win64_msvc16/lib"]
+            libs: ["raylib", "winmm", "gdi32", "user32", "shell32", "opengl32"]
+        }
+    }
+}

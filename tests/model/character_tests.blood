@@ -1,0 +1,16 @@
+namespace forge
+
+test "recipe reader rejects ambiguous input and reserved output names" {
+    let error=""
+    let .Some(d)=parse_design("Forge/1\nname=Vale\nheight=176\ncloth=AF20FF\nears=14",mut error) else {
+        assert false
+        return
+    }
+    assert d.options[0]==14 && d.colors[CLOTH].r==175 && d.body[0]==176
+    assert parse_design("Forge/1\nname=../escape",mut error).is_none()
+    assert parse_design("Forge/1\nname=Studio",mut error).is_none()
+    assert parse_design("Forge/1\nname=Nul",mut error).is_none()
+    assert parse_design("Forge/1\nname=Vale\nmail=3",mut error).is_none()
+    assert parse_design("Forge/1\nname=Vale\nheight=181\nheight=159",mut error).is_none()
+    assert parse_design("Forge/1\nname=Vale\nheigth=181",mut error).is_none()
+}

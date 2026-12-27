@@ -1,0 +1,35 @@
+namespace forge
+
+test "all four effectors reach targets without stretching or separating descendants" {
+    let b=measure(defaults())
+    let original=skeleton(b,Vec.filled<f32>(CHANNELS,0.0))
+    for s in 0..4 {
+        let rig=original.clone()
+        let id=effector(s)
+        let target=plus(rig[id].pivot,xyz(0.018,0.15,0.12))
+        let error=two_link(mut rig,s,target,12.0)
+        assert error<0.00001 && length3(sub(rig[id].pivot,target))<0.00001
+        assert length3(sub(rig[id-2].tip,rig[id-1].pivot))<0.00001
+        assert length3(sub(rig[id-1].tip,rig[id].pivot))<0.00001
+        for i in 1..BONE_COUNT {
+            let parent=rig[rig[i].parent]
+            assert length3(sub(move_point(parent,rig[i].rest),rig[i].pivot))<0.00001
+            let before=length3(sub(original[i].pivot,original[i].tip))
+            assert std.f32.abs(length3(sub(rig[i].pivot,rig[i].tip))-before)<0.00001
+        }
+    }
+}
+
+test "zero distance, excessive reach and opposite targets stay finite" {
+    let b=measure(defaults())
+    for s in 0..4 {
+        let rig=skeleton(b,Vec.filled<f32>(CHANNELS,0.0))
+        let id=effector(s)
+        let root=rig[id-2].pivot
+        let reverse=plus(root,times(unit(sub(root,rig[id].pivot)),10.0))
+        assert two_link(mut rig,s,reverse,0.0)>8.0
+        assert std.f32.abs(length3(sub(rig[id].pivot,root))-reach(rig,id))<0.00001
+        assert two_link(mut rig,s,root,30.0)>0.01
+        assert std.f32.is_finite(rig[id-1].pivot.x)
+    }
+}

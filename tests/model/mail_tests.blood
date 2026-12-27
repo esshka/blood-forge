@@ -1,0 +1,10 @@
+namespace forge
+
+test "a mail link is a closed loop with no open seam" {
+    let m=empty_mesh()
+    mail_link(mut m,xyz(0.0,0.0,0.0),xyz(1.0,0.0,0.0),xyz(0.0,1.0,0.0),1.0)
+    assert m.points.len()==40 && m.faces.len()==80
+    for f in m.faces {
+        assert length3(f.normal)>0.99
+    }
+}

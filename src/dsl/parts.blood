@@ -1,0 +1,164 @@
+namespace forge
+
+// A part is inert data. Resolve names, dimensions and expansion limits before
+// invoking any mesh constructors. Static shapes use the identity transform.
+priv struct ShapeSpec { data:Mesh, frame:LocalFrame, kind:str, paint:u64, values:Vec<f32> }
+priv struct Part { layers:Vec<HairLayer>, patterns:Vec<Pattern>, name:str, shapes:Vec<ShapeSpec> }
+priv struct Mount {
+    snap:bool, gap:f32, part:u64, socket:str, at:Point, turn:Point, scale:f32, tint:u64
+}
+priv struct Wardrobe {
+    portrait:Mesh, face:FacePlan, groom:Mesh, layers:Vec<HairLayer>, physics:Dynamics,
+    patterns:Vec<Pattern>, procedural:bool, controls:Vec<Dial>, params:Map<str,f32>, components:Vec<str>
+    modular:bool, features:Vec<u64>, choices:Vec<str>, library:Vec<Part>, items:Vec<Mount>, paints:Vec<str>
+}
+
+priv fn facial_fields() -> Vec<str> {
+    ["eye_size","eye_spacing","jaw_width","nose_depth","mouth_width"]
+}
+priv fn role_names() -> Vec<str> {
+    ["ink","trousers","base","trim","jewel","skin","hair","slate","eyes","lips","white",
+     "shadow","gloves","bronze","gold","leather","cloth","lining","steel","link","brow","wood","string"]
+}
+priv fn sockets() -> Vec<str> {
+    ["torso","head","hair","chest","back","waist","left_hand","right_hand","left_shoulder","right_shoulder",
+     "left_wrist","right_wrist","left_knee","right_knee","left_foot","right_foot"]
+}
+priv fn wardrobe(modular:bool) -> Wardrobe {
+    Wardrobe{portrait:empty_mesh(),face:face_plan(),groom:empty_mesh(),layers:[],physics:dynamics(),patterns:[],procedural:false,controls:[],params:Map.new(),components:[],modular,features:Vec.filled<u64>(facial_fields().len(),100),choices:[],library:[],items:[],paints:role_names()}
+}
+
+priv fn symbol_id(s:str) -> bool {
+    if s.is_empty() || s.len()>40 {return false}
+    for i in 0..s.len() {
+        let c=s.byte(i)
+        if (c>=65 && c<=90) || (c>=97 && c<=122) || (i>0 && ((c>=48 && c<=57) || c==95 || c==45)) {continue}
+        return false
+    }
+    true
+}
+priv fn tokens(line:str) -> Vec<str> {
+    let result:Vec<str>=[]
+    for word in line.replace("\t"," ").split(" ") {
+        if !word.is_empty() {result.push(word.clone())}
+    }
+    result
+}
+priv fn lookup_id(names:Vec<str>,key:str) -> u64 {
+    for i in 0..names.len() {if key==names[i] {return i}}
+    std.u64.MAX
+}
+priv fn triple(v:Vec<f32>,i:u64) -> Point {xyz(v[i],v[i+1],v[i+2])}
+priv fn numbers(words:Vec<str>,start:u64,cap:f32) -> Option<Vec<f32>> {
+    let values:Vec<f32>=[]
+    for i in start..words.len() {
+        let x=std.num.parse_f32(words[i]) ?? (cap+1.0)
+        if !std.f32.is_finite(x) || std.f32.abs(x)>cap {return .None}
+        values.push(x)
+    }
+    .Some(move values)
+}
+
+priv fn shape_error(kind:str,v:Vec<f32>) -> str {
+    if kind=="oval" || kind=="box" {
+        if v.len()!=6 && v.len()!=7 {return "expected x y z radiusX radiusY radiusZ [roll]"}
+        for i in 3..6 {if v[i]<0.1 {return "radii must be at least 0.1"}}
+    } else if kind=="rod" {
+        if v.len()!=8 {return "expected x1 y1 z1 x2 y2 z2 radius1 radius2"}
+        if v[6]<0.1 || v[7]<0.1 || length3(sub(triple(v,0),triple(v,3)))<0.1 {return "rod too short or thin"}
+    } else if kind=="gem" {
+        if v.len()!=5 || v[3]<0.2 || v[4]<0.2 {return "expected x y z halfWidth halfHeight with radii >= 0.2"}
+    } else if kind=="band" {
+        if v.len()!=3 || v[0]<0.0 || v[1]>100.0 || v[1]-v[0]<0.5 || v[2]<0.1 || v[2]>12.0 {
+            return "expected band bottomPercent topPercent clearance with 0..100 and 0.1..12 cm"
+        }
+    } else if kind=="loft" {
+        if v.len()<10 || v.len()>80 || v.len()%5!=0 {return "expected 2..16 sections of x y z radiusX radiusZ"}
+        for i in 0..(v.len()/5) {
+            let j=5*i
+            if v[j+3]<0.1 || v[j+4]<0.1 {return "loft radii must be at least 0.1"}
+            if j>0 && v[j+1]-v[j-4]<0.05 {return "loft sections need ascending y values"}
+        }
+    } else {return "unknown shape $kind"}
+    ""
+}
+
+// Each declaration ends explicitly so missing terminators have a useful location.
+priv fn read_part(rows:Vec<str>,mut pos:u64,mut w:Wardrobe) -> str {
+    let header=tokens(rows[pos].trim())
+    if header.len()!=2 || !symbol_id(header[1]) {return "expected part identifier"}
+    if w.library.len()>=96 {return "too many parts"}
+    for p in w.library {if p.name==header[1] {return "duplicate part ${p.name}"}}
+    let part=Part{layers:[],patterns:[],name:header[1].clone(),shapes:[]}
+    while pos+1<rows.len() {
+        pos+=1
+        let row=rows[pos].trim()
+        if row.is_empty() || row.starts_with("#") {continue}
+        if row=="end" {
+            if part.shapes.is_empty() {return "empty part ${part.name}"}
+            w.library.push(move part)
+            return ""
+        }
+        if part.shapes.len()>=64 {return "too many shapes in part"}
+        let words=tokens(row)
+        if words.len()<3 {return "expected shape material dimensions or end"}
+        let paint=lookup_id(w.paints,words[1])
+        if paint==std.u64.MAX {return "unknown material ${words[1]}"}
+        let .Some(v)=numbers(words,2,180.0) else {return "expected finite numbers in -180..180"}
+        let error=shape_error(words[0],v)
+        if !error.is_empty() {return error}
+        if !part.shapes.is_empty() && (part.shapes[0].kind=="band")!=(words[0]=="band") {
+            return "keep fitted bands separate from rigid shapes"
+        }
+        part.shapes.push(ShapeSpec{data:empty_mesh(),frame:local_frame(),kind:words[0].clone(),paint,values:move v})
+    }
+    "missing end for ${part.name}"
+}
+
+priv fn read_mount(words:Vec<str>,mut w:Wardrobe) -> str {
+    if words.len()<3 {return "expected equip part socket"}
+    if !sockets().contains(words[2]) {return "unknown socket ${words[2]}"}
+    let id:u64=0
+    while id<w.library.len() && w.library[id].name!=words[1] {id+=1}
+    if id==w.library.len() {return "undefined part ${words[1]}"}
+    mount_resolved(words,id,mut w)
+}
+
+priv fn mount_resolved(words:Vec<str>,id:u64,mut w:Wardrobe) -> str {
+    let fitted_part=w.library[id].shapes[0].kind=="band"
+    if fitted_part!=(words[2]=="torso") {return "the torso socket takes fitted bands only"}
+    let count=w.library[id].shapes.len()
+    for item in w.items {count+=w.library[item.part].shapes.len()}
+    if w.items.len()>=48 || count>256 {return "too many equipped items or shapes"}
+    let zero=xyz(0.0,0.0,0.0)
+    if fitted_part && words[0]=="attach" {return "use equip for fitted torso bands"}
+    let item=Mount{snap:words[0]=="attach",gap:0.0,part:id,socket:words[2].clone(),at:zero,turn:zero,scale:1.0,tint:std.u64.MAX}
+    let seen:Vec<str>=[]
+    for i in 3..words.len() {
+        let pair=words[i].split("=")
+        if pair.len()!=2 || seen.contains(pair[0]) {return "bad or repeated option ${words[i]}"}
+        let key=pair[0]
+        seen.push(key.clone())
+        if fitted_part && key!="tint" {return "fitted parts only accept tint"}
+        if key=="gap" && item.snap {
+            let gap=std.num.parse_f32(pair[1]) ?? 99.0
+            if !std.f32.is_finite(gap) || std.f32.abs(gap)>10.0 {return "attach gap must be -10..10"}
+            item.gap=gap
+        } else if key=="scale" {
+            let x=std.num.parse_f32(pair[1]) ?? 0.0
+            if !(x>=0.25 && x<=2.0) {return "scale must be 0.25..2"}
+            item.scale=x
+        } else if key=="tint" {
+            item.tint=lookup_id(w.paints,pair[1])
+            if item.tint==std.u64.MAX {return "unknown tint ${pair[1]}"}
+        } else if key=="at" || key=="turn" {
+            let .Some(v)=numbers(pair[1].split(","),0,if key=="at" {120.0} else {360.0}) else {
+                return "invalid $key vector"
+            }
+            if v.len()!=3 {return "expected $key=x,y,z"}
+            if key=="at" {item.at=triple(v,0)} else {item.turn=triple(v,0)}
+        } else {return "unknown equip option $key"}
+    }
+    w.items.push(move item)
+    ""
+}

@@ -1,0 +1,61 @@
+namespace forge
+
+// Pose-space shapes use the solved joint frame, so FK, IK and their interpolated
+// poses share the same response. Nothing is accumulated on the previous frame.
+@derive(Copy)
+priv struct Shape {
+    amount:f32, radius:f32, outside:Point, lateral:Point, ball:bool
+}
+
+priv fn shape_frames(rig:Vec<Bone>) -> Vec<Shape> {
+    let zero=xyz(0.0,0.0,0.0)
+    let empty=Shape{amount:0.0,radius:1.0,outside:zero,lateral:zero,ball:false}
+    let frames=Vec.filled(BONE_COUNT,empty)
+    let scale=rig[HEAD].rest.y/1.48
+    for side in 0..2 {
+        let base=6+23*side
+        let ids=[base+1,base+2,base+3,base+19,base+20,base+21]
+        for id in ids {
+            let b=rig[id]
+            let parent=rig[b.parent]
+            let j=id-base
+            let ball=j==1 || j==19
+            let axis=unit(sub(b.tip,b.pivot))
+            let rel=compose(inverse(parent.rotation),b.rotation)
+            let sin2=rel.x*rel.x+rel.y*rel.y+rel.z*rel.z
+            let amount=ramp(sin2,0.004,if j==3 || j==21 {0.17} else {0.59})
+            if amount==0.0 {continue}
+            // Hinge bulge follows the convex side. For a ball joint use its
+            // undeformed long axis in the parent frame as the reference.
+            let incoming=if ball {rotate(parent.rotation,rotate(inverse(b.rotation),axis))}
+                else {unit(sub(b.pivot,parent.pivot))}
+            let outside=unit(sub(incoming,axis))
+            let lateral=unit(cross(incoming,axis))
+            let radius:f32=if j==1 {0.049} else if j==2 {0.031} else if j==3 {0.018}
+                else if j==19 {0.081} else if j==20 {0.048} else {0.032}
+            frames[id]=Shape{amount,radius:radius*scale,outside,lateral,ball}
+        }
+    }
+    frames
+}
+
+priv fn correct_point(p:Point,rest:Point,bone:Bone,shape:Shape) -> Point {
+    if shape.amount==0.0 {return p}
+    let r=shape.radius
+    let gap=sub(rest,bone.rest)
+    let envelope=falloff(length3(gap),r*2.35)
+    if envelope<=0.0 {return p}
+    let gain=envelope*shape.amount
+    let q=sub(p,bone.pivot)
+    let forward=dot3(q,shape.outside)
+    let side=dot3(q,shape.lateral)
+    // Restore the deltoid / gluteal silhouette; compress the armpit / groin.
+    // The flatter inner fold and wider condyles keep elbows and knees legible.
+    let height=if shape.ball {0.12} else {0.18}
+    let inset=if shape.ball {0.17} else {0.31}
+    let width=if shape.ball {0.10} else {0.145}
+    let bulge=if forward>0.0 {std.f32.min(r,forward)*height}
+        else {std.f32.min(r,-forward)*inset}
+    let delta=plus(times(shape.outside,bulge),times(shape.lateral,width*side))
+    plus(p,times(delta,gain))
+}

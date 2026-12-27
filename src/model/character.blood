@@ -1,0 +1,219 @@
+namespace forge
+
+// The same record drives interactive editing, headless validation and export.
+priv struct Design {
+    plan:Wardrobe, name:str, body:Vec<i32>, colors:Vec<Rgb>, options:Vec<u64>
+}
+
+priv const EAR_LENGTH:u64=0
+priv const PONYTAIL:u64=1
+priv const MAIL:u64=2
+priv const CLOAK:u64=3
+priv const ARROWS:u64=4
+priv const BOW:u64=5
+priv const BRASS:u64=13
+priv const GILT:u64=14
+priv const LEATHER:u64=15
+priv const CLOTH:u64=16
+priv const DEEP:u64=17
+priv const SILVER:u64=18
+priv const LINK:u64=19
+priv const INNER:u64=20
+priv const SHAFT:u64=21
+priv const THREAD:u64=22
+
+priv fn base_design() -> Design {
+    Design{plan:wardrobe(false),name:"",body:defaults(),colors:fabric(),options:Vec.filled<u64>(6,0)}
+}
+
+priv fn ranger_colors() -> Vec<Rgb> {
+    [rgb(28,20,42),rgb(52,44,73),rgb(67,70,95),rgb(100,58,52),
+     rgb(88,255,206),rgb(121,72,114),rgb(240,235,255),rgb(122,119,147),
+     rgb(255,175,47),rgb(71,25,58),rgb(255,249,239),rgb(166,159,212),rgb(59,37,49),
+     rgb(212,135,54),rgb(255,218,117),rgb(94,49,42),rgb(13,128,121),rgb(18,60,72),
+     rgb(184,205,224),rgb(86,104,137),rgb(81,40,78),rgb(101,48,35),rgb(239,203,151)]
+}
+
+priv fn body_fields() -> Vec<str> {
+    ["height","head","shoulders","chest","waist","hips","legs","arms","thighs","sleeves","arm_angle"]
+}
+priv fn kit_fields() -> Vec<str> {["ears","ponytail","mail","cloak","arrows","bow"]}
+priv fn color_fields() -> Vec<str> {["skin","hair","shadow","eyes","jewel","gold","leather","cloth","lining","steel","wood"]}
+priv fn color_ids() -> Vec<u64> {[SKIN,HAIR,INDIGO,IRIS,ICE,GILT,LEATHER,CLOTH,DEEP,SILVER,SHAFT]}
+
+priv fn valid_name(s:str) -> bool {
+    if s.len()==0 || s.len()>16 {return false}
+    let upper=""
+    for i in 0..s.len() {
+        let b=s.byte(i)
+        if b>=65 && b<=90 { upper.push(s[i..i+1]) }
+        else if b>=97 && b<=122 {upper.push("ABCDEFGHIJKLMNOPQRSTUVWXYZ"[(b-97).to_u64()..(b-96).to_u64()])}
+        else if i>0 && ((b>=48 && b<=57) || b==95 || b==45) {upper.push(s[i..i+1])}
+        else {return false}
+    }
+    let reserved:Vec<str>=["CON","PRN","AUX","NUL","STUDIO","TIMELINE","ONION"]
+    !reserved.contains(upper) && !upper.starts_with("COM") && !upper.starts_with("LPT")
+}
+
+priv fn kit_caps() -> Vec<u64> {[18,85,2,106,7,160]}
+priv fn kit_minima() -> Vec<u64> {[3,20,1,36,1,96]}
+
+priv fn number(s:str) -> u64 {std.num.parse_u64(s) ?? std.u64.MAX}
+
+priv fn compile_design(text:str,sources:Vec<Source>,mut problem:str) -> Option<Design> {
+    if no_bom(text).starts_with("Forge/3") {return procedural(text,sources,[],mut problem)}
+    legacy_design(text,sources,mut problem)
+}
+
+priv fn legacy_design(text:str,sources:Vec<Source>,mut problem:str) -> Option<Design> {
+    let rows=no_bom(text).lines()
+    problem="expected Forge/1, Forge/2 or Forge/3 header"
+    if rows.is_empty() {return .None}
+    let modular=rows[0].trim()=="Forge/2"
+    if !modular && rows[0].trim()!="Forge/1" {return .None}
+    let result=Design{plan:wardrobe(modular),name:"",body:defaults(),colors:ranger_colors(),options:Vec.filled<u64>(6,0)}
+    let fields=body_fields()
+    let kit=kit_fields()
+    let colors=color_fields()
+    let ids=color_ids()
+    let low=minima()
+    let high=maxima()
+    let caps=kit_caps()
+    let starts=kit_minima()
+    let seen:Vec<str>=[]
+    let table=slots()
+    for slot in table {result.plan.choices.push(slot.values[0].clone())}
+    let index:u64=1
+    while index<rows.len() {
+        let line=index
+        index+=1
+        let row=rows[line].trim()
+        if row.is_empty() || row.starts_with("#") {continue}
+        if modular {
+            let words=tokens(row)
+            if words[0]=="part" {
+                let pos=line
+                let msg=read_part(rows,mut pos,mut result.plan)
+                problem="line ${pos+1} $msg"
+                if !msg.is_empty() {return .None}
+                index=pos+1
+                continue
+            }
+            if words[0]=="use" {
+                problem="line ${line+1} expected use Name.parts"
+                if words.len()!=2 || !library_file(words[1]) {return .None}
+                let imported=for source in sources {
+                    if source.file!=words[1] {continue}
+                    let msg=import_parts(source,mut result.plan)
+                    problem="line ${line+1} $msg"
+                    if !msg.is_empty() {return .None}
+                    break true
+                } else {false}
+                problem="line ${line+1} missing ${words[1]}"
+                if !imported {return .None}
+                continue
+            }
+            if words[0]=="equip" {
+                let msg=read_mount(words,mut result.plan)
+                problem="line ${line+1} $msg"
+                if !msg.is_empty() {return .None}
+                continue
+            }
+            if words[0]=="paint" {
+                problem="line ${line+1} expected paint name=RRGGBB"
+                if words.len()!=2 {return .None}
+                let pair=words[1].split("=")
+                if pair.len()!=2 || !symbol_id(pair[0]) {return .None}
+                let .Some(c)=rgb_literal(pair[1]) else {return .None}
+                problem="line ${line+1} duplicate material or palette full"
+                if result.plan.paints.contains(pair[0]) || result.colors.len()>=64 {return .None}
+                result.plan.paints.push(pair[0].clone())
+                result.colors.push(c)
+                continue
+            }
+        }
+        let parts=row.split("=")
+        problem="line ${line+1} expected field=value"
+        if parts.len()!=2 {return .None}
+        let field=parts[0].trim()
+        let value=parts[1].trim()
+        problem="line ${line+1} duplicate field $field"
+        if seen.contains(field) {return .None}
+        seen.push(field.clone())
+        if field=="name" {
+            problem="line ${line+1} invalid or reserved name"
+            if !valid_name(value) {return .None}
+            result.name=value.clone()
+            continue
+        }
+        let found=false
+        if modular {
+            for i in 0..table.len() {
+                if table[i].field!=field {continue}
+                problem="line ${line+1} $field expects ${std.text.join(table[i].values," or ")}"
+                if !table[i].values.contains(value) {return .None}
+                result.plan.choices[i]=value.clone()
+                found=true
+            }
+            let facial=lookup_id(facial_fields(),field)
+            if facial!=std.u64.MAX {
+                let n=number(value)
+                problem="line ${line+1} $field must be 85..115"
+                if n<85 || n>115 {return .None}
+                result.plan.features[facial]=n
+                continue
+            }
+            let role=lookup_id(role_names(),field)
+            if role!=std.u64.MAX {
+                problem="line ${line+1} $field expects RRGGBB"
+                let .Some(c)=rgb_literal(value) else {return .None}
+                result.colors[role]=c
+                continue
+            }
+        }
+        for i in 0..fields.len() {
+            if fields[i]!=field {continue}
+            let n=number(value)
+            problem="line ${line+1} $field must be ${low[i]}..${high[i]}"
+            if n<low[i].to_u64() || n>high[i].to_u64() {return .None}
+            result.body[i]=n.to_i32()
+            found=true
+        }
+        for i in 0..kit.len() {
+            if kit[i]!=field || (modular && i==MAIL) {continue}
+            let n=number(value)
+            problem="line ${line+1} $field must be 0 or ${starts[i]}..${caps[i]}"
+            if n!=0 && (n<starts[i] || n>caps[i]) {return .None}
+            result.options[i]=n
+            found=true
+        }
+        for i in 0..colors.len() {
+            if colors[i]!=field {continue}
+            problem="line ${line+1} $field must be six hexadecimal digits"
+            let n=std.num.parse_u64_radix(value,16) ?? std.u64.MAX
+            if n>16777215 || value.len()!=6 {return .None}
+            result.colors[ids[i]]=rgb((n/65536).to_u8(),((n/256)%256).to_u8(),(n%256).to_u8())
+            found=true
+        }
+        problem="line ${line+1} unknown field $field"
+        if !found {return .None}
+    }
+    if modular {
+        let armor=choice(result.plan,"armor")
+        result.options[MAIL]=if armor=="mail" {1} else if armor=="fine_mail" {2} else {0}
+        for side in 0..2 {
+            let socket=if side==0 {"left_hand"} else {"right_hand"}
+            let occupied=side==0 && result.options[BOW]>0
+            for item in result.plan.items {
+                if item.socket!=socket {continue}
+                problem="multiple weapons on $socket"
+                if occupied {return .None}
+                occupied=true
+            }
+        }
+    }
+    problem="missing name"
+    if result.name.is_empty() {return .None}
+    problem=""
+    .Some(move result)
+}

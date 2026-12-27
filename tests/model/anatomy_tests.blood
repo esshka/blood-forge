@@ -1,0 +1,97 @@
+namespace forge
+
+test "height includes the crown, shoes touch ground and controls preserve topology" {
+    let baseline=avatar(measure(defaults()),true)
+    for i in 0..4 {
+        let p=if i==0 {minima()} else {maxima()}
+        if i==2 { p[5]=86
+            p[4]=85
+            p[6]=90 }
+        if i==3 { p[1]=89
+            p[2]=86
+            p[10]=8 }
+        let m=avatar(measure(p),true)
+        assert m.points.len()==baseline.points.len()
+        assert m.faces.len()==baseline.faces.len()
+        let low:f32=10.0
+        let high:f32=0.0
+        for v in m.points {
+            low=std.f32.min(low,v.y)
+            high=std.f32.max(high,v.y)
+        }
+        assert std.f32.abs(low)<0.00001
+        assert std.f32.abs(high-p[0].to_f32()*0.01)<0.0001
+        for f in m.faces {
+            let n=f.normal
+            assert std.f32.abs(n.x*n.x+n.y*n.y+n.z*n.z-1.0)<0.0001
+        }
+    }
+}
+
+test "every directed edge has a single reverse at the hips and armholes" {
+    let m=empty_mesh()
+    let b=measure(defaults())
+    let root=trunk_mesh(mut m,b)
+    lower_body(mut m,b,root)
+    let n=m.points.len()
+    let edges:Map<u64,u64>=Map.new()
+    for f in m.faces {
+        for key in [f.a*n+f.b,f.b*n+f.c,f.c*n+f.a] {
+            assert !edges.contains(key)
+            edges.insert(key,1)
+        }
+    }
+    for f in m.faces {
+        assert edges.contains(f.b*n+f.a)
+        assert edges.contains(f.c*n+f.b)
+        assert edges.contains(f.a*n+f.c)
+    }
+}
+
+test "the shoulder openings follow opposite winding with mirror symmetry" {
+    let m=empty_mesh()
+    let grid:Vec<u64>=[]
+    for i in 32..=44 {
+        let ids=chest_ring(mut m,sec(0.0,i.to_f32(),0.0,12.0,8.0),i)
+        for id in ids { grid.push(id) }
+    }
+    let right=socket(grid,1.0)
+    let left=socket(grid,-1.0)
+    for i in 0..36 {
+        let p=m.points[right[i]]
+        let q=m.points[left[(36-i)%36]]
+        assert std.f32.abs(p.x+q.x)<0.0001
+        assert std.f32.abs(p.z-q.z)<0.0001
+        assert p.y==q.y
+    }
+}
+
+test "each glove is one five-digit surface with only the wrist open" {
+    let m=palm_mesh(measure(defaults()))
+    let n=m.points.len()
+    let edges:Map<u64,u64>=Map.new()
+    for f in m.faces {
+        for key in [f.a*n+f.b,f.b*n+f.c,f.c*n+f.a] {
+            assert !edges.contains(key)
+            edges.insert(key,1)
+        }
+    }
+    let open:u64=0
+    for f in m.faces {
+        for key in [f.b*n+f.a,f.c*n+f.b,f.a*n+f.c] {
+            if !edges.contains(key) {
+                assert key/n<36 && key%n<36
+                open+=1
+            }
+        }
+    }
+    assert open==36
+    assert 2*n==m.faces.len()+open+2
+    let fingers=digits()
+    for f in fingers {
+        assert f.mcp+f.pip+f.dip<110.0
+        assert f.proximal>f.middle && f.proximal>f.distal
+    }
+    assert fingers[1].base+fingers[1].proximal+fingers[1].middle+fingers[1].distal>14.9
+    assert fingers[3].base+fingers[3].proximal+fingers[3].middle+fingers[3].distal<12.1
+}

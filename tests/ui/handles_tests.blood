@@ -1,0 +1,47 @@
+namespace forge
+
+test "screen drag projects at the cursor, including a tilted and rotated camera" {
+    let e=new_editor()
+    e.yaw=1.04
+    e.pitch=0.29
+    let a=new_motion()
+    let rig=skeleton(measure(e.params),angle_frame(a))
+    let p=project(e,rig[9].pivot)
+    let x=p.x.to_i32()
+    let y=p.y.to_i32()
+    assert hit_handle(e,rig,x,y)==0
+    start_handle(mut e,mut a,rig,0,x,y)
+    drag_handle(mut e,mut a,rig,x+38,y-62,2.0,false)
+    let q=project(e,a.keys[0].targets[0].p)
+    assert std.f32.abs(q.x-p.x-38.0)<0.001 && std.f32.abs(q.y-p.y+62.0)<0.001
+    assert !a.keys[1].targets[0].enabled
+}
+
+test "keyed hand targets, mirrored dragging and a relocated ground lock" {
+    let b=measure(defaults())
+    let m=avatar(b,false)
+    let a=new_motion()
+    let e=new_editor()
+    e.yaw=0.0
+    e.pitch=0.0
+    a.mirror=true
+    let rig=skeleton(b,angle_frame(a))
+    start_handle(mut e,mut a,rig,0,500,400)
+    drag_handle(mut e,mut a,rig,543,318,3.0,false)
+    assert a.keys[0].targets[1].enabled && a.keys[0].targets[0].p.x== -a.keys[0].targets[1].p.x
+    let error=solve_contacts(m.weights,m.points,mut rig,a)
+    assert error<0.0001
+    assert length3(sub(rig[9].pivot,a.keys[0].targets[0].p))<0.0001
+    assert length3(sub(rig[32].pivot,a.keys[0].targets[1].p))<0.0001
+    lock_foot(mut a,rig,0,true)
+    start_handle(mut e,mut a,rig,2,500,400)
+    drag_handle(mut e,mut a,rig,516,395,2.0,false)
+    assert a.pins[0].angle==10.0 && a.pins[1].angle== -10.0
+    assert a.pins[1].p.y==rig[50].rest.y
+    a.keys[1].angles=preset(4)
+    select_key(mut a,1)
+    rig=skeleton(b,angle_frame(a))
+    let _=solve_contacts(m.weights,m.points,mut rig,a)
+    assert length3(sub(a.pins[0].p,rig[27].pivot))<0.0001
+    assert length3(sub(a.pins[1].p,rig[50].pivot))<0.0001
+}

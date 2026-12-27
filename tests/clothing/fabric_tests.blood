@@ -1,0 +1,22 @@
+namespace forge
+
+test "Forge physics options share lexical scope and parameter overrides" {
+    let error=""
+    let src="Forge/3\nname=Spring\nparam breeze = 2 in 1..5\nfabric silk follow=(breeze / 2)\nsimulate hair silk\nwind breeze 0 -2 gust=0.8\nsolver substeps=3 gravity=8\nribbon coral hair silk at=breeze,1,-8 width=3\npaint coral=FA5631"
+    let .Some(d)=procedural(src,[],["--param","breeze=4"],mut error) else {assert false
+        return}
+    let config=d.plan.physics
+    assert config.fabrics[0].follow==2.0 && config.targets.contains("hair")
+    assert config.ribbons[0].at.x==4.0 && config.weather.wind.z== -2.0 && config.weather.substeps==3
+}
+
+test "Forge rejects invalid physics declarations with source locations" {
+    for line in ["solver self_collision=0.5","fabric linen","fabric lace mass=0","wind 0 0","solver substeps=2.5","wind 1 0 0 gust=4",
+        "solver iterations=20","fabric lace spin=0","simulate hair wool","simulate body linen",
+        "ribbon cloth torso linen","ribbon invalid back linen","ribbon gold back linen at=2,0",
+        "fabric lace drag=1 drag=1","ribbon cloth waist linen width=0.1"] {
+        let msg=""
+        let d=parse_design("Forge/3\nname=Probe\nfabric linen\n$line",mut msg)
+        assert d is .None && msg.starts_with("recipe line 4")
+    }
+}

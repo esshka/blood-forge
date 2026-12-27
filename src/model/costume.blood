@@ -1,0 +1,92 @@
+namespace forge
+
+priv fn base_layer(mut m:Mesh,b:Body,style:str) {
+    for f in mut m.faces {
+        let p=m.points[f.a]
+        let joint=m.weights[f.a].joint
+        if f.paint==GLOVE && (joint<25 || (joint>=29 && joint<48)) {continue}
+        let arm=joint==7 || joint==30 || joint==8 || joint==31
+        if style=="suit" {
+            if p.y>b.shoulder_y+3.3 {f.paint=SKIN}
+            continue
+        }
+        f.paint=if arm {if style=="dress" {CLOTH} else {SKIN}}
+            else if p.y<b.hip_y-6.0 {if p.y<2.2 {INK} else if p.y<17.0 {SHAFT} else {NAVY}}
+            else if p.y>b.shoulder_y+3.3 {SKIN} else if style=="ranger" {PEARL} else {CLOTH}
+    }
+}
+
+// Follow the same cross sections and skin weights as the body.
+priv fn shell_layer(mut m:Mesh,b:Body,start:f32,end:f32,offset:f32,paint:u64) {
+    let rows=trunk_rows(b)
+    let profile:Vec<Section>=[]
+    for i in 0..=12 {
+        let t=start+(end-start)*i.to_f32()/12.0
+        profile.push(fitted(rows,waist_y(b,t),offset))
+    }
+    sweep(mut m,profile,32,1,paint)
+    bind_trunk(mut m,b)
+}
+
+priv fn skirt(mut m:Mesh,b:Body,long:bool) {
+    let h=b.hip_y
+    let w=b.hips
+    let bottom=h-if long {32.0} else {12.0}
+    let span=if long {26.5*w} else {19.71*w}
+    let depth=if long {19.12*w} else {13.45*w}
+    let row=fitted(trunk_rows(b),waist_y(b,0.15),0.84)
+    sweep(mut m,[sec(0.0,bottom,1.2,span,depth),sec(0.0,h-6.47,0.0,18.12*w,12.77*w),row],36,3,CLOTH)
+    sweep(mut m,[sec(0.0,bottom-0.17,1.2,span+0.18,depth+0.18),
+        sec(0.0,bottom+1.41,1.2,span-0.31,depth+0.09)],36,1,GILT)
+    sweep(mut m,[sec(0.0,bottom-1.71,1.2,span,depth),
+        sec(0.0,bottom,1.2,span-0.08,depth-0.08)],36,1,DEEP)
+    bind_to(mut m,PELVIS,1.0)
+}
+
+priv fn costume(mut m:Mesh,d:Design,b:Body) {
+    let w=d.plan
+    let style=choice(w,"outfit")
+    let armor=choice(w,"armor")
+    let belt=choice(w,"belt")
+    if style!="suit" && style!="tailored" && belt!="sash" {skirt(mut m,b,style=="dress")}
+    if armor=="plate" {
+        shell_layer(mut m,b,0.32,0.94,1.26,SILVER)
+        for t in [0.33f32,0.44,0.55,0.91] {shell_layer(mut m,b,t,t+0.023,1.69,GILT)}
+        brooch(mut m,xyz(0.0,waist_y(b,0.77),3.65+10.32*b.chest),3.9)
+        bind_to(mut m,CHEST,1.0)
+        for s in [-1.0f32,1.0] {
+            let p=arm_pivot(b,s)
+            oval(mut m,plus(p,xyz(s*1.74,0.24,0.0)),xyz(7.6,5.32,7.15),s*(-0.38),SILVER)
+            oval(mut m,plus(p,xyz(s*2.07,-1.56,0.0)),xyz(7.82,3.61,7.44),s*(-0.38),GILT)
+            bind_to(mut m,limb_start(s)+1,1.0)
+        }
+    } else if d.options[MAIL]>0 {chain_mail(mut m,b,d.options[MAIL])}
+    if belt=="sash" {sash(mut m,b)}
+    if belt=="plain" && style!="tailored" {
+        shell_layer(mut m,b,0.11,0.235,1.72,LEATHER)
+        let r=fitted(trunk_rows(b),waist_y(b,0.17),1.97)
+        pod(mut m,xyz(0.0,r.y,r.z+r.d),xyz(4.11,2.37,0.66),0.0,BRASS)
+        brooch(mut m,xyz(0.0,r.y,r.z+r.d+0.67),1.92)
+        bind_to(mut m,PELVIS,1.0)
+    }
+    for s in [1.0f32,-1.0] {
+        if choice(w,"bracers")=="on" {bracers(mut m,b,s)}
+        if choice(w,"boots")=="high" {tall_boot(mut m,b,s)}
+    }
+    for item in w.items {
+        if item.socket!="torso" {continue}
+        for band in w.library[item.part].shapes {
+            let v=band.values
+            let color=if item.tint==std.u64.MAX {band.paint} else {item.tint}
+            shell_layer(mut m,b,v[0]*0.01,v[1]*0.01,v[2],color)
+        }
+    }
+    let collar=choice(w,"collar")
+    if collar=="scarf" {
+        let y=b.shoulder_y
+        oval(mut m,xyz(0.0,y+3.12,0.0),xyz(12.6,4.8,8.9),0.17,DEEP)
+        oval(mut m,xyz(0.0,y+3.21,0.6),xyz(11.64,4.13,9.16),-0.29,CLOTH)
+        brooch(mut m,xyz(-4.14,y+1.1,9.25),1.88)
+        bind_to(mut m,CHEST,1.0)
+    } else if collar=="cowl" {cowl(mut m,b)}
+}

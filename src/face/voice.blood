@@ -1,0 +1,80 @@
+namespace forge
+
+// Flattened Win64 raylib 6.2 Music. AudioStream occupies 32 bytes with
+// tail padding. The decoder pointer is at byte 48. Only Player owns it.
+@repr(C)
+@derive(Copy)
+priv struct VoiceStream {
+    buffer:u64, processor:u64, rate:u32, bits:u32, channels:u32, padding:u32,
+    frames:u32, looping:bool, kind:i32, decoder:u64
+}
+
+priv struct Player { track:Option<VoiceStream>, file:str, running:bool, previous:f32, duration:f32 }
+
+priv fn silent_player() -> Player {
+    Player{track:.None,file:"",running:false,previous:0.0,duration:0.0}
+}
+
+priv fn close_player(player:Player) needs {Ray} {
+    if player.track is .Some(track) {
+        Ray.stop_voice(track)
+        Ray.drop_voice(track)
+        Ray.close_audio()
+    }
+}
+
+priv fn voice_path(recipe:str,file:str) -> str {
+    let folder=std.path.parent(recipe.replace("\\","/")) ?? "."
+    std.path.join(folder,file)
+}
+
+priv fn open_player(recipe:str,file:str,mut e:Editor) -> Player needs {Ray,std.mem.Arena} fails {std.Malformed} {
+    let player=silent_player()
+    if file.is_empty() {return player}
+    player.file=file.clone()
+    let path=std.ffi.CStr.from_str(voice_path(recipe,file))?
+    Ray.open_audio()
+    if !Ray.audio_ready() {
+        notify_editor(mut e,"No audio device. Dialogue will play silently.")
+        return player
+    }
+    let track=Ray.load_voice(path)
+    if !Ray.valid_voice(track) {
+        Ray.close_audio()
+        notify_editor(mut e,"Could not decode $file. Dialogue will play silently.")
+        return player
+    }
+    track.looping=false
+    player.duration=Ray.voice_length(track)
+    player.track=.Some(track)
+    player
+}
+
+// Timeline time is authoritative. Stop on pause or reverse playback.
+// Seek on restarts, loop boundaries, scrubs or a stalled render thread.
+priv fn sync_voice(mut player:Player,a:Motion,muted:bool,source_fps:u64) needs {Ray} {
+    let .Some(track)=player.track else {return}
+    let t=cursor(a)/source_fps.to_f32()
+    if !a.playing || muted || (a.play_mode==0 && a.direction<0.0) || t>=player.duration {
+        if player.running {Ray.stop_voice(track)}
+        player.running=false
+        return
+    }
+    Ray.voice_pitch(track,speed_factor(a)*a.fps.to_f32()/source_fps.to_f32())
+    if !player.running {
+        Ray.play_voice(track)
+        Ray.seek_voice(track,t)
+        player.running=true
+    } else if t<player.previous || std.f32.abs(t-Ray.voice_time(track))>0.095 {
+        Ray.seek_voice(track,t)
+    }
+    Ray.update_voice(track)
+    player.previous=t
+}
+
+priv fn extend_dialogue(mut a:Motion,d:Dialogue) {
+    if d.end<=a.duration.to_f32() {return}
+    let at=cursor(a)
+    a.duration=std.f32.ceil(d.end).to_u64()
+    seek(mut a,at)
+}

@@ -1,0 +1,145 @@
+namespace forge
+
+@derive(std.Json)
+priv struct Dial { key:str, low:f32, high:f32, initial:f32, value:f32 }
+
+priv fn packed_params(plan:Wardrobe) -> str {
+    let text="ForgeParams/1\n"
+    for key in plan.params.keys_view() {
+        let x=plan.params.get(key) ?? 0.0
+        text.push("$key=$x\n")
+    }
+    text
+}
+priv fn preset_args(text:str) -> Option<Vec<str>> {
+    let rows=no_bom(text).lines()
+    if rows.is_empty() || rows[0].trim()!="ForgeParams/1" || rows.len()>130 {return .None}
+    let args:Vec<str>=[]
+    for i in 1..rows.len() {
+        let entry=rows[i].trim()
+        if entry.is_empty() {continue}
+        args.push("--param")
+        args.push(entry.clone())
+    }
+    let _=overrides(args) catch {DslError{..} => {return .None}}
+    .Some(move args)
+}
+
+// Apply a tentative change through exactly the same loader as the CLI. Keep
+// the previous mesh, palette, clip and body overrides if validation fails.
+priv fn adjust_design(path:str,args:Vec<str>,mut d:Design,mut e:Editor) -> bool needs {std.sys.Fs} {
+    let problem=""
+    let .Some(next)=read_design(path,args,mut problem) else {
+        notify_editor(mut e,problem)
+        return false
+    }
+    if next.name!=d.name || !next.plan.procedural {
+        notify_editor(mut e,"Character changed on disk. Reopen the recipe.")
+        return false
+    }
+    for i in 0..e.params.len() {
+        if next.body[i]!=d.body[i] {e.params[i]=next.body[i]}
+    }
+    e.initial_body=next.body.clone()
+    d=move next
+    if e.page*10>=d.plan.controls.len() {e.page=0}
+    if d.plan.controls.is_empty() {e.knobs=false}
+    e.timer=0.0
+    true
+}
+
+priv fn dial_change(path:str,index:u64,n:f32,mut d:Design,mut e:Editor) -> bool needs {std.sys.Fs} {
+    if index>=d.plan.controls.len() || n==d.plan.controls[index].value {return false}
+    let args:Vec<str>=[]
+    for key in d.plan.params.keys_view() {
+        let value=if key==d.plan.controls[index].key {n} else {d.plan.params.get(key) ?? 0.0}
+        args.push("--param")
+        args.push("$key=$value")
+    }
+    adjust_design(path,args,mut d,mut e)
+}
+
+priv fn dial_label(value:f32) -> str {
+    if std.f32.floor(value)==value {return "${value.to_i64()}"}
+    "$value"
+}
+priv fn dial_value(d:Dial,x:i32) -> f32 {
+    let t=std.num.clamp(x-1000,0,330).to_f32()/330.0
+    let k=if std.f32.floor(d.low)==d.low && std.f32.floor(d.high)==d.high &&
+        std.f32.floor(d.initial)==d.initial {1.0} else if d.high-d.low<0.2 {10000.0} else {100.0}
+    std.num.clamp(std.f32.round((d.low+(d.high-d.low)*t)*k)/k,d.low,d.high)
+}
+
+priv fn parameter_input(path:str,mut e:Editor,mut d:Design,x:i32,y:i32,click:bool) -> bool needs {Ray,std.sys.Fs} {
+    let count=d.plan.controls.len()
+    if Ray.key(83) || (click && in_box(x,y,998,805,119,43)) {
+        notify_editor(mut e,"Saved ${d.name}.params")
+        std.sys.write_text("${d.name}.params",packed_params(d.plan)) catch {
+            std.sys.IoError{..} => notify_editor(mut e,"Could not save parameters")
+        }
+        return false
+    }
+    if Ray.key(76) || (click && in_box(x,y,1125,805,114,43)) {
+        let text=std.sys.Fs.read_text("${d.name}.params") ?? ""
+        let .Some(args)=preset_args(text) else {
+            notify_editor(mut e,"Missing or invalid ${d.name}.params")
+            return false
+        }
+        return adjust_design(path,args,mut d,mut e)
+    }
+    if Ray.key(82) || (click && in_box(x,y,1247,805,83,43)) {return adjust_design(path,[],mut d,mut e)}
+    if count>10 && click {
+        if e.page>0 && in_box(x,y,998,732,88,34) {e.page-=1}
+        if (e.page+1)*10<count && in_box(x,y,1242,732,88,34) {e.page+=1}
+    }
+    let right=Ray.press(1)
+    for i in 0..10 {
+        let index=e.page*10+i
+        if index>=count {break}
+        if in_box(x,y,990,slider_y(i)-34,350,52) {
+            if right {
+                let original=d.plan.controls[index].initial
+                return dial_change(path,index,original,mut d,mut e)
+            }
+            if click {e.drag=i.to_i32()}
+        }
+    }
+    if e.drag<0 || !Ray.mouse(0) {return false}
+    let index=e.page*10+e.drag.to_u64()
+    if index>=count {return false}
+    let n=dial_value(d.plan.controls[index],x)
+    dial_change(path,index,n,mut d,mut e)
+}
+
+priv fn draw_parameters(e:Editor,controls:Vec<Dial>,regular:Typeface,bold:Typeface) needs {Ray,std.mem.Arena} fails {std.Malformed} {
+    let count=controls.len()
+    for i in 0..10 {
+        let index=e.page*10+i
+        if index>=count {break}
+        let dial=controls[index]
+        let y=slider_y(i)
+        let dx=((dial.value-dial.low)/(dial.high-dial.low)*330.0).to_i32()
+        let tick=((dial.initial-dial.low)/(dial.high-dial.low)*330.0).to_i32()
+        let hot=e.drag==i.to_i32() || in_box(Ray.mouse_x(),Ray.mouse_y(),990,y-34,350,52)
+        let title=if dial.key.len()>20 {"${dial.key[0..17]}..."} else {dial.key.clone()}
+        caption(regular,title,999,y-36,22.0,if hot {ACCENT} else {BONE})?
+        caption(bold,dial_label(dial.value),1251,y-36,21.0,ACCENT)?
+        Ray.bar(1000,y-2,330,4,RULE)
+        Ray.bar(1000,y-2,dx,4,ACCENT)
+        Ray.bar(1000+tick,y-5,1,10,BONE)
+        Ray.dot(1000+dx,y,if hot {9.0} else {6.5},ACCENT)
+        Ray.dot(1000+dx,y,2.6,PANEL)
+    }
+    if count>10 {
+        button(regular,"Prev",998,732,88,34,BONE,RULE)?
+        button(regular,"Next",1242,732,88,34,BONE,RULE)?
+        caption(regular,"${e.page+1} / ${(count+9)/10}",1146,738,19.0,DIM)?
+    } else if count==10 {
+        caption(regular,"Right-click to reset     D   Proportions",1000,744,18.0,DIM)?
+    } else {
+        let y=slider_y(count)+7
+        caption(bold,"FORGE / 3",1000,y,18.0,ACCENT)?
+        caption(regular,"Drag to rebuild. Right-click to reset.",1000,y+29,19.0,DIM)?
+        caption(regular,"F5   Reload recipe and libraries",1000,y+55,19.0,DIM)?
+    }
+}

@@ -1,0 +1,115 @@
+namespace forge
+
+@derive(Copy)
+priv struct Goal { enabled:bool, p:Point, angle:f32 }
+
+priv fn no_goal() -> Goal {Goal{enabled:false,p:xyz(0.0,0.0,0.0),angle:0.0}}
+
+priv fn heading(q:Rotation) -> f32 {
+    let forward=rotate(q,xyz(0.0,0.0,1.0))
+    std.f32.atan2(forward.x,forward.z)*57.29578
+}
+
+priv fn floor_goal(foot:Bone) -> Goal {
+    Goal{enabled:true,p:xyz(foot.pivot.x,foot.rest.y,foot.pivot.z),angle:heading(foot.rotation)}
+}
+
+priv fn goal_at(a:Motion,slot:u64,fk:Point) -> Goal {
+    let s=interval(a,cursor(a))
+    let first=a.keys[s.left].targets[slot]
+    let last=a.keys[s.right].targets[slot]
+    let t=easing(curve_at(a.keys[s.left],MASTER),s.u)
+    if (!first.enabled && !last.enabled) || (t==1.0 && !last.enabled) || (t==0.0 && !first.enabled) {
+        return no_goal()
+    }
+    let start=if first.enabled {first.p} else {fk}
+    let end=if last.enabled {last.p} else {fk}
+    Goal{enabled:true,p:blend3(start,end,t),angle:first.angle*(1.0-t)+last.angle*t}
+}
+
+priv fn orient_foot(mut rig:Vec<Bone>,id:u64,q:Rotation,toe_q:Rotation) {
+    let pivot=rig[id].pivot
+    let toe=plus(pivot,rotate(q,sub(rig[id+1].rest,rig[id].rest)))
+    let end=plus(toe,rotate(toe_q,rotate(inverse(rig[id+1].rotation),sub(rig[id+1].tip,rig[id+1].pivot))))
+    rig[id].rotation=q
+    rig[id].tip=toe
+    rig[id+1].pivot=toe
+    rig[id+1].tip=end
+    rig[id+1].rotation=toe_q
+}
+
+// Retain the FK squat/stride's horizontal weight transfer, then project the
+// pelvis into each planted leg's reachable sphere. Never scale a limb.
+priv fn support(mut rig:Vec<Bone>,a:Motion) {
+    let shift=xyz(0.0,0.0,0.0)
+    let count:f32=0.0
+    for side in 0..2 {
+        if !a.pins[side].enabled {continue}
+        let foot=rig[effector(2+side)]
+        shift=plus(shift,sub(rotate(rig[0].rotation,foot.rest),foot.pivot))
+        count+=1.0
+    }
+    if count==0.0 {return}
+    shift=xyz(shift.x/count,0.0,shift.z/count)
+    for _ in 0..8 {
+        for side in 0..2 {
+            let pin=a.pins[side]
+            if !pin.enabled {continue}
+            let id=effector(2+side)
+            let hip=plus(rig[id-2].pivot,shift)
+            let d=sub(hip,xyz(pin.p.x,rig[id].rest.y,pin.p.z))
+            let radius=reach(rig,id)-0.00002
+            let horizontal=d.x*d.x+d.z*d.z
+            if horizontal>0.77*radius*radius {
+                let k=0.87*radius/std.f32.sqrt(horizontal)-1.0
+                shift.x+=d.x*k
+                shift.z+=d.z*k
+            } else {
+                let max_y=std.f32.sqrt(std.f32.max(0.0,radius*radius-horizontal))
+                shift.y+=std.num.clamp(d.y,0.29*radius,max_y)-d.y
+            }
+        }
+    }
+    shift_rig(mut rig,shift)
+}
+
+priv fn solve_contacts(weights:Vec<Influence>,rest:Vec<Point>,mut rig:Vec<Bone>,a:Motion) -> f32 {
+    ground_rig(weights,rest,mut rig)
+    support(mut rig,a)
+    let residual:f32=0.0
+    for slot in 0..4 {
+        let id=effector(slot)
+        let fk=rig[id].pivot
+        let goal=goal_at(a,slot,fk)
+        if slot<2 {
+            if goal.enabled {residual=std.f32.max(residual,two_link(mut rig,slot,goal.p,goal.angle))}
+            continue
+        }
+        let pin=a.pins[slot-2]
+        let height=rig[id].rest.y
+        let yaw=heading(rig[id].rotation)
+        if pin.enabled {
+            let anchor=xyz(pin.p.x,height,pin.p.z)
+            residual=std.f32.max(residual,two_link(mut rig,slot,anchor,0.0))
+            orient_foot(mut rig,id,ry(pin.angle),ry(pin.angle))
+        } else if goal.enabled {
+            // A track with just one IK key must ease out of the other key's
+            // ankle and toe rotations, including when the heel starts raised.
+            let s=interval(a,cursor(a))
+            let t=easing(curve_at(a.keys[s.left],MASTER),s.u)
+            let blend=if !a.keys[s.left].targets[slot].enabled {t} else if !a.keys[s.right].targets[slot].enabled {1.0-t} else {1.0}
+            let ankle_q=mix_rotation(rig[id].rotation,ry(yaw),blend)
+            let toe_q=mix_rotation(rig[id+1].rotation,ry(yaw),blend)
+            orient_foot(mut rig,id,ankle_q,toe_q)
+            let clearance=fk.y-sole_height(weights,rest,rig,id)
+            let target=xyz(goal.p.x,std.f32.max(clearance,goal.p.y),goal.p.z)
+            residual=std.f32.max(residual,two_link(mut rig,slot,target,goal.angle))
+            orient_foot(mut rig,id,ankle_q,toe_q)
+        } else if sole_height(weights,rest,rig,id)< -0.00001 {
+            // Root compensation for the supporting leg can lower the free foot.
+            let _=two_link(mut rig,slot,xyz(fk.x,height,fk.z),0.0)
+            orient_foot(mut rig,id,ry(yaw),ry(yaw))
+        }
+    }
+    residual
+}

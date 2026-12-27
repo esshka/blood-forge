@@ -1,0 +1,34 @@
+namespace forge
+
+test "the phoneme table resolves vowels, consonants, stresses and glides" {
+    let table=phoneme_map()
+    for name in table.keys_view() {
+        let cue=speech_cue(name,true,0.0,4.0,1.0)?
+        assert cue.mouth<visemes().len() && cue.glide<visemes().len()
+        assert articulation(cue.mouth).len()==8
+    }
+    let ay=speech_cue("AY1",true,0.0,6.0,1.0)?
+    assert articulate([ay.clone()],lip_settings(),1.0).label=="AA"
+    assert articulate([ay],lip_settings(),4.6).label=="EE"
+    let bad=try {let _=speech_cue("B1",true,1.0,2.0,1.0)?
+        false} catch {DslError{..} => true}
+    assert bad
+}
+
+test "coarticulation retains eye emotion and seals lips during a short bilabial" {
+    let cues:Vec<SpeechCue>=[speech_cue("AA",true,2.0,6.0,1.0)?,speech_cue("P",true,6.0,7.0,1.0)?,
+        speech_cue("OO",false,7.0,10.0,1.0)?]
+    let settings=lip_settings()
+    settings.lead=0.0
+    let open=articulate(cues,settings,4.0)
+    let close=articulate(cues,settings,6.5)
+    let between=articulate(cues,settings,6.0)
+    assert open.controls[0]>90.0 && close.controls[7]==100.0
+    assert between.controls[0]>0.0 && between.controls[0]<open.controls[0]
+    let pose=emotion_pose(5)
+    mix_mouth(mut pose,close,0.7)
+    assert pose[0]==100.0 && pose[16]>60.0 && pose[20]==0.0 && pose[27]==100.0
+    assert articulate(cues,settings,15.0).amount==0.0
+    settings.blend=0.0
+    assert articulate(cues,settings,7.0).label=="OO"
+}

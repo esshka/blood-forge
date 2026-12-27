@@ -1,0 +1,13 @@
+namespace forge
+
+test "seeded samples are independent of order and noise is continuous across cells" {
+    let fuel:u64=1024
+    let f=formula("random(42,-3)",[],[])?
+    let a=evaluate(f,[],[],mut fuel,0)?
+    assert a>=0.0 && a<1.0 && a!=lattice(43.0,-3.0,0.0)
+    let b=sample_noise(91.0,-2.001,3.25)
+    assert std.f32.abs(b-sample_noise(91.0,-1.999,3.25))<0.0001
+    assert evaluate(f,[],[],mut fuel,0)? ==a
+    assert evaluate(formula("noise(42,-3,0)",[],[])?,[],[],mut fuel,0)? ==2.0*a-1.0
+    assert (evaluate(formula("random(4.5,2)",[],[])?,[],[],mut fuel,0) ?? -1.0) == -1.0
+}

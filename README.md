@@ -1,0 +1,126 @@
+# Blood Forge
+
+**Build, pose and animate procedural 3D characters from text.** Blood Forge is a Windows editor written in [Blood](https://blood-lang.org/) with a raylib viewport. Artists can edit a character with sliders and a timeline. AI agents can edit the same character through Forge DSL and inspect the result as JSON or rendered frames.
+
+[Agent quick start](#agent-quick-start) · [Build and run](#quick-start) · [Plugins](#codex-and-claude-code) · [CLI](#agent-workflow) · [Editor guide](docs/guides/EDITOR.md) · [Forge DSL](docs/reference/PROCEDURAL.md) · [License](#license)
+
+## Agent quick start
+
+Open the Blood Forge folder in **Codex** or **Claude Code** on Windows. Copy the entire prompt below into a new chat.
+
+```text
+Find Blood Forge in this workspace and build Studio if needed.
+If the plugin is missing, use connect.ps1 to install it for this client only.
+
+Follow "First preview" in docs/guides/PLUGINS.md. Validate Sauron at frame 22
+with crown=51 and head_turn=15, then show me the rendered timeline and
+confirm the values. Use the CLI if the plugin isn't available yet. Preserve my edits.
+```
+
+The agent can render the first preview before you restart the client. A source checkout needs the [build tools](#quick-start). The [optional plugin](docs/guides/PLUGINS.md) needs Node.js 20+ and your client's CLI.
+
+![Blood Forge showing the Sauron sample at frame 22, with arm controls, five keyframes and a cubic easing curve](docs/assets/pose-editor.png)
+
+## Quick start
+
+**Windows ZIP** — Extract the whole archive to a writable folder. If `Studio.exe` is present, open it and skip the build. Keep the `characters/` directory beside it.
+
+**Source checkout** — Use the commands below to build the application.
+
+Build from the repository root in PowerShell on **Windows x64**. The tested toolchain uses [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24), LLVM 22 with Clang and LLD, Visual Studio 2022 Build Tools with C++ and the Windows SDK. The editor uses OpenGL 3.3, Segoe UI and a 1360 × 900 window.
+
+```powershell
+.\build.ps1
+.\Studio.exe
+```
+
+The first build downloads [raylib 6.2](https://github.com/raysan5/raylib/releases/tag/6.2), verifies the archive's SHA-256 digest and caches it in `.deps`. The script checks, tests, lints and compiles the project. Close Studio before rebuilding.
+
+1. In **Body**, drag **crown** to reshape the helmet. Right-click the slider to reset it.
+2. Press **Tab** and **Enter** to play the three-second guard animation. Pause and drag a keyframe to change the timing.
+3. Press **O** to compare neighboring poses or **I** to drag a hand or foot. Press **S** in Pose to save your clip.
+
+Use [Open Sauron.cmd](Open%20Sauron.cmd) to resume the working clip. Running Studio without arguments always opens the bundled version.
+
+## From recipe to render
+
+The sample combines a [character recipe](characters/Sauron.forge), a [library of procedural parts](characters/BaradDur.parts) and a [five-key animation](characters/Sauron.pose). The mace follows the right hand. The cloak and mail apron use rigid attachments, so extreme poses can cross the armor.
+
+| Blood Forge · raylib | Blender · Cycles |
+| --- | --- |
+| ![Sauron with a flanged mace and dark mantle, rendered directly in Blood Forge](docs/assets/sauron-raylib.png) | ![The same mesh on a pedestal in Blender with worn steel materials and warm rim light](docs/assets/sauron-cycles.png) |
+
+Both views use the same geometry. The Blender render adds materials, lighting and a stage to the frame-zero OBJ. To reproduce the views from a built checkout, run `.\scripts\render-sample.ps1` on a machine with a graphics context. Every run creates a fresh folder under `exports/`.
+
+| Option | Additional output | Requires |
+| --- | --- | --- |
+| `-Cycles` | Two rendered PNGs and a standalone Blender scene | Blender 5.3 |
+| `-Cycles -Draft` | Half-resolution lighting previews | Blender 5.3 |
+| `-Video` | A turntable and a three-second animation in MP4 | FFmpeg with libx264 |
+
+Combine `-Cycles -Video` for the complete sample. Use `-Blender` to specify the executable if Blender is installed in a custom location.
+
+## Codex and Claude Code
+
+After building Studio, install Node.js 20 or newer and run one command from the project root. Choose the client whose CLI is on your PATH.
+
+| Client | Install the local plugin |
+| --- | --- |
+| Codex | `.\connect.ps1 Codex` |
+| Claude Code | `.\connect.ps1 Claude` |
+
+Open a new session after installation. The plugin can return an inline render, open a new Studio window or export a mesh in a separate folder. See [plugin setup and tools](docs/guides/PLUGINS.md) for details.
+
+## Agent workflow
+
+An external agent can discover the schema, change a parameter and inspect a pose before writing files. Studio runs locally and requires no model API key.
+
+```powershell
+$schema = .\Studio.exe --schema | ConvertFrom-Json
+$schema.forge3.geometry
+
+$edit = @('--frame', '22', '--param', 'crown=51', '--joint', 'head_turn=15')
+$report = .\Studio.exe @edit --check | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or !$report.valid) { throw 'Character validation failed' }
+$report | Select-Object name, frame, bones, vertices, triangles
+.\Studio.exe @edit --sheet --export
+```
+
+The check is read-only. The last command writes five PNG views and a static OBJ/MTL pair to the working directory. Matching output names are overwritten. Keep the recipe, parts and clip for further editing.
+
+Use `--character path/to/Name.forge` for your own design. This loads its starter motion. Add `--pose` to read `Name.pose` from the working directory. See the [CLI reference](docs/guides/CHARACTERS.md) for snapshots, turntables and frame sequences.
+
+## Documentation
+
+| Task | Guide |
+| --- | --- |
+| Pose the 52-bone rig, pin feet and edit Bézier curves | [Editor and keyboard shortcuts](docs/guides/EDITOR.md) |
+| Define parameters, loops, functions and reusable components | [Forge/3](docs/reference/PROCEDURAL.md) · [Modular parts](docs/reference/DSL.md) |
+| Extrude, bevel, sweep, mirror and combine solids | [Geometry](docs/reference/GEOMETRY.md) |
+| Fit garments, layer armor and simulate cloth | [Tailoring](docs/reference/TAILORING.md) · [XPBD dynamics](docs/reference/DYNAMICS.md) |
+| Generate strands, bangs, braids, tails and curls | [Procedural hair](docs/reference/HAIR.md) |
+| Animate blend shapes, gaze, blinks and lip sync | [Faces](docs/reference/FACES.md) · [Dialogue](docs/reference/DIALOGUE.md) |
+
+## Project layout
+
+| Directory | Contents |
+| --- | --- |
+| `src/` | Blood sources grouped by subsystem. The entry point is `src/app/main.blood`. |
+| `tests/` | Blood tests organized by the same subsystems |
+| `characters/` | Forge recipes, part libraries and animation clips |
+| `integrations/` | Shared MCP server, client manifests, skill and tests |
+| `docs/` | Task guides, language reference and screenshots |
+| `scripts/` | Workshop checks, rendering, dialogue tools and packaging |
+| `exports/`, `dist/` | Local renders and release archives, both excluded from version control |
+
+## Verification and releases
+
+Run `.\scripts\check-workshop.ps1` after building. It checks the example, parameter limits, pose round trips, OBJ output and the standalone recipes in the guides. Add `-Render` for GPU captures or `-VoiceTest` to exercise the Windows speech bridge. Tests use a temporary working directory.
+
+For a source checkout, run `node scripts/check-layout.mjs` to check links, file casing and plugin metadata. See the [release guide](docs/guides/RELEASE.md) for local packaging, CI and the Windows archive.
+
+## License
+
+Blood Forge is licensed under the [Apache License 2.0](LICENSE) (`Apache-2.0`). See [third-party notices](THIRD_PARTY.md) for the measurement data and raylib.
+
+The Sauron example is an unofficial fan interpretation of *The Lord of the Rings*. The software license grants no rights to the underlying character or film designs.

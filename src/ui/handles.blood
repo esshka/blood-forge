@@ -1,0 +1,174 @@
+namespace forge
+
+@derive(Copy)
+priv struct Grab {
+    slot:u64, x:i32, y:i32, origin:Point, depth:f32, roll:f32, planted:bool
+}
+
+priv fn idle_grab() -> Grab {
+    Grab{slot:4,x:0,y:0,origin:xyz(0.0,0.0,0.0),depth:0.0,roll:0.0,planted:false}
+}
+
+priv fn locked(a:Motion,slot:u64) -> bool {slot>=2 && a.pins[slot-2].enabled}
+
+priv fn lock_foot(mut a:Motion,rig:Vec<Bone>,side:u64,on:bool) {
+    a.pins[side]=if on {floor_goal(rig[effector(2+side)])} else {no_goal()}
+    a.dirty=true
+}
+
+// Grab anywhere along the projected palm or boot, retaining the cursor offset.
+priv fn hit_handle(e:Editor,rig:Vec<Bone>,x:i32,y:i32) -> u64 {
+    let best:f32=17.0*17.0
+    let hit:u64=4
+    for i in 0..4 {
+        let limb=rig[effector(i)]
+        let a=project(e,limb.pivot)
+        let b=project(e,limb.tip)
+        let u=b.x-a.x
+        let v=b.y-a.y
+        let px=x.to_f32()-a.x
+        let py=y.to_f32()-a.y
+        let t=std.num.clamp((px*u+py*v)/std.f32.max(0.01,u*u+v*v),0.0,1.35)
+        let distance=(px-t*u)*(px-t*u)+(py-t*v)*(py-t*v)
+        if distance<best {best=distance
+            hit=i}
+    }
+    hit
+}
+
+priv fn drag_point(e:Editor,x:i32,y:i32) -> Point {
+    let g=e.grab
+    let scale=span(e)/900.0
+    let u=(x-g.x).to_f32()*scale
+    let v=(g.y-y).to_f32()*scale
+    let sn=std.f32.sin(e.yaw)
+    let cs=std.f32.cos(e.yaw)
+    let sp=std.f32.sin(e.pitch)
+    let cp=std.f32.cos(e.pitch)
+    let z=if g.planted { -v/std.f32.max(0.5,sp) } else {g.depth*cp-v*sp}
+    let dy=if g.planted {0.0} else {g.depth*sp+v*cp}
+    plus(g.origin,xyz(u*cs+z*sn,dy,z*cs-u*sn))
+}
+
+priv fn start_handle(mut e:Editor,mut a:Motion,rig:Vec<Bone>,slot:u64,x:i32,y:i32) {
+    let pin=locked(a,slot)
+    let id=effector(slot)
+    let prior=if pin {a.pins[slot-2]} else {a.keys[a.active].targets[slot]}
+    e.grab=Grab{slot,x,y,origin:rig[id].pivot,depth:0.0,roll:prior.angle,planted:pin}
+    e.spin=false
+    e.drag= -1
+    e.timer=0.0
+    a.drag= -1
+    a.playing=false
+    choose_bone(mut a,id)
+}
+
+priv fn drag_handle(mut e:Editor,mut a:Motion,rig:Vec<Bone>,x:i32,y:i32,wheel:f32,swivel:bool) {
+    let slot=e.grab.slot
+    if slot>=4 {return}
+    let pin=e.grab.planted
+    if swivel || pin {e.grab.roll=std.num.clamp(e.grab.roll+wheel*5.0,-180.0,180.0)}
+    else {e.grab.depth=std.num.clamp(e.grab.depth+wheel*span(e)*0.021,-2.0,2.0)}
+    let p=drag_point(e,x,y)
+    let id=effector(slot)
+    if slot>=2 {p.y=std.f32.max(p.y,rig[id].rest.y)}
+    if pin {
+        let hip=rig[id-2].pivot
+        let d=xyz(p.x-hip.x,0.0,p.z-hip.z)
+        let scale=std.f32.min(1.0,reach(rig,id)*0.72/std.f32.max(0.0001,length3(d)))
+        p=xyz(hip.x+d.x*scale,rig[id].rest.y,hip.z+d.z*scale)
+    } else {
+        let k=a.active
+        select_key(mut a,k)
+    }
+    let goal=Goal{enabled:true,p:xyz(std.num.clamp(p.x,-3.0,3.0),std.num.clamp(p.y,0.0,3.0),
+        std.num.clamp(p.z,-3.0,3.0)),angle:e.grab.roll}
+    if pin {a.pins[slot-2]=goal} else {a.keys[a.active].targets[slot]=goal}
+    if a.mirror {
+        let partner=if slot%2==0 {slot+1} else {slot-1}
+        let mirrored=Goal{enabled:true,p:xyz(-goal.p.x,goal.p.y,goal.p.z),angle: -goal.angle}
+        if pin {a.pins[partner-2]=mirrored} else {a.keys[a.active].targets[partner]=mirrored}
+    }
+    a.dirty=true
+}
+
+priv fn handle_input(mut e:Editor,mut a:Motion,rig:Vec<Bone>,x:i32,y:i32,click:bool) -> bool needs { Ray } {
+    if e.grab.slot<4 {
+        if Ray.mouse(0) {
+            drag_handle(mut e,mut a,rig,x,y,Ray.wheel(),Ray.down(340) || Ray.down(344))
+        } else {e.grab=idle_grab()}
+        return true
+    }
+    if Ray.key(73) || (click && in_box(x,y,1027,12,105,40)) {
+        e.ik= !e.ik || !e.pose
+        if e.ik {e.pose=true}
+        return true
+    }
+    if !e.pose {return false}
+    if Ray.key(80) {
+        let on= !(a.pins[0].enabled && a.pins[1].enabled)
+        for i in 0..2 {
+            if a.pins[i].enabled!=on {lock_foot(mut a,rig,i,on)}
+        }
+        return true
+    }
+    for i in 0..2 {
+        if Ray.key(55+i.to_i32()) || (click && in_box(x,y,30+69*i.to_i32(),547,64,35)) {
+            let on= !a.pins[i].enabled
+            lock_foot(mut a,rig,i,on)
+            return true
+        }
+    }
+    if Ray.key(88) {
+        auto_key(mut a,rig)
+        let key=a.active
+        clear_targets(mut a,key)
+        select_key(mut a,key)
+        notify_editor(mut e,"Cleared current IK targets. P toggles both foot locks.")
+        return true
+    }
+    if !e.ik || !in_box(x,y,0,64,968,772) || in_box(x,y,30,132,134,495) {return false}
+    if click || Ray.press(1) {
+        let slot=hit_handle(e,rig,x,y)
+        if slot<4 {
+            checkpoint(mut e,a)
+            if !locked(a,slot) {auto_key(mut a,rig)}
+            if click {start_handle(mut e,mut a,rig,slot,x,y)}
+            else {
+                if locked(a,slot) {a.pins[slot-2]=no_goal()} else {a.keys[a.active].targets[slot]=no_goal()}
+                a.dirty=true
+                e.drag= -1
+            }
+            return true
+        }
+    }
+    false
+}
+
+priv fn handles(e:Editor,a:Motion,rig:Vec<Bone>) needs { Ray } {
+    let hover=hit_handle(e,rig,Ray.mouse_x(),Ray.mouse_y())
+    for i in 0..4 {
+        let id=effector(i)
+        let p=project(e,rig[id].pivot)
+        let x=p.x.to_i32()
+        let y=p.y.to_i32()
+        let pin=locked(a,i)
+        let goal=if pin {a.pins[i-2]} else {goal_at(a,i,rig[id].pivot)}
+        let active=goal.enabled
+        let tint:u32=if pin {0xff46bcff} else if active {ACCENT} else {BONE}
+        let r:f32=if hover==i || e.grab.slot==i {13.0} else {10.0}
+        if !pin && goal.enabled && a.residual>0.002 && frame_number(a)==a.keys[a.active].frame && length3(sub(goal.p,rig[id].pivot))>0.002 {
+            let q=project(e,goal.p)
+            let u=q.x.to_i32()
+            let v=q.y.to_i32()
+            Ray.line(x,y,u,v,0xff4732d1)
+            Ray.bar(u-6,v-1,13,3,0xff4732d1)
+            Ray.bar(u-1,v-6,3,13,0xff4732d1)
+        }
+        Ray.dot(x,y,r+2.0,GRAPHITE)
+        Ray.dot(x,y,r,tint)
+        Ray.dot(x,y,r-3.0,GRAPHITE)
+        if pin {Ray.bar(x-4,y-4,8,8,tint)}
+        else {Ray.dot(x,y,3.0,tint)}
+    }
+}

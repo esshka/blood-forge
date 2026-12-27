@@ -1,0 +1,146 @@
+namespace forge
+
+// Profiles are stored in anatomical coordinates. Resolve centimetres only
+// when building the actor, after CLI, profile and slider edits are applied.
+priv const BODICE:u64=0
+priv const COLLAR:u64=1
+priv const SKIRT:u64=2
+priv const SLEEVES:u64=3
+priv const LEFT_SLEEVE:u64=4
+priv const RIGHT_SLEEVE:u64=5
+priv fn regions() -> Vec<str> {["bodice","collar","skirt","sleeves","left_sleeve","right_sleeve"]}
+priv fn motifs() -> Vec<str> {["diamond","star","leaf","stud"]}
+
+@derive(Copy)
+priv struct Trim { paint:u64, low:f32, high:f32 }
+@derive(Copy)
+priv struct Embroidery { paint:u64, motif:u64, count:u64, position:f32, width:f32 }
+priv struct Pattern {
+    zone:u64, paint:u64, lining:u64, profile:Vec<f32>
+    center:f32, span:f32, thickness:f32, gap:f32
+    folds:u64, start_depth:f32, end_depth:f32, twist:f32, hem:f32, waves:u64
+    rim:u64, rows:u64, columns:u64, joint_gap:f32
+    trims:Vec<Trim>, motifs:Vec<Embroidery>
+}
+
+priv fn blank_pattern(zone:u64,paint:u64) -> Pattern {
+    Pattern{zone,paint,lining:paint,profile:[],center:0.0,span:360.0,thickness:0.24,gap:0.25,
+        folds:0,start_depth:0.0,end_depth:0.0,twist:0.0,hem:0.0,waves:0,
+        rim:paint,rows:0,columns:0,joint_gap:0.0,trims:[],motifs:[]}
+}
+priv fn is_detail(kind:str) -> bool {
+    kind=="profile" || kind=="arc" || kind=="layer" || kind=="folds" || kind=="hem" ||
+        kind=="lining" || kind=="trim" || kind=="ornament" || kind=="plates"
+}
+priv fn pattern_line(words:Vec<str>,names:Vec<str>,env:Program,mut ins:Instruction) fails {DslError} {
+    let k=ins.kind
+    if k=="pattern" {
+        if words.len()!=3 {fail DslError{message:"expected pattern zone material"}}
+        ins.id=lookup_id(regions(),words[1])
+        if ins.id==std.u64.MAX {fail DslError{message:"unknown pattern zone ${words[1]}"}}
+        ins.label=words[2].clone()
+        return
+    }
+    let start:u64=1
+    if k=="lining" || k=="trim" || k=="ornament" || k=="plates" {
+        if words.len()<2 {fail DslError{message:"expected material after $k"}}
+        ins.label=words[1].clone()
+        start=2
+    }
+    if k=="ornament" {
+        if words.len()!=6 {fail DslError{message:"expected ornament material motif count position width"}}
+        ins.id=lookup_id(motifs(),words[2])
+        if ins.id==std.u64.MAX {fail DslError{message:"unknown ornament ${words[2]}"}}
+        start=3
+    }
+    let n=words.len()-start
+    let valid=if k=="profile" {n>=4 && n<=24 && n%2==0}
+        else if k=="lining" {n==0} else if k=="folds" {n==4}
+        else if k=="plates" || k=="ornament" {n==3} else {n==2}
+    if !valid {fail DslError{message:"wrong number of values for $k"}}
+    for i in start..words.len() {ins.args.push(formula(words[i],names,env.funcs)?)}
+}
+
+priv fn whole(x:f32,hi:f32) -> bool {x>=1.0 && x<=hi && std.f32.floor(x)==x}
+priv fn detail(mut p:Pattern,cmd:Instruction,v:Vec<f32>,color:u64) fails {DslError} {
+    let k=cmd.kind
+    if k=="profile" {
+        for i in 0..(v.len()/2) {
+            let j=i*2
+            if v[j]<0.0 || v[j]>100.0 || (i>0 && v[j]-v[j-2]<1.0) {
+                fail DslError{message:"profile stations must ascend by at least 1 within 0..100"}
+            }
+            if v[j+1]<0.0 || v[j+1]>40.0 {fail DslError{message:"profile ease must be 0..40 cm"}}
+        }
+        if v[v.len()-2]-v[0]<4.0 {fail DslError{message:"profile must span at least 4 percent"}}
+        p.profile=v.clone()
+    } else if k=="arc" {
+        if std.f32.abs(v[0])>360.0 || v[1]<10.0 || v[1]>360.0 {fail DslError{message:"arc needs a center and a 10..360 degree span"}}
+        p.center=v[0]
+        p.span=v[1]
+    } else if k=="layer" {
+        if v[0]<0.08 || v[0]>2.5 || v[1]<0.1 || v[1]>4.0 {fail DslError{message:"layer expects thickness 0.08..2.5 and gap 0.1..4 cm"}}
+        p.thickness=v[0]
+        p.gap=v[1]
+    } else if k=="folds" {
+        if !whole(v[0],24.0) || v[1]<0.0 || v[2]<0.0 || v[1]>6.0 || v[2]>6.0 || std.f32.abs(v[3])>90.0 {
+            fail DslError{message:"folds expects count 1..24, two depths 0..6 cm and twist -90..90 degrees"}
+        }
+        p.folds=v[0].to_u64()
+        p.start_depth=v[1]
+        p.end_depth=v[2]
+        p.twist=v[3]
+    } else if k=="hem" {
+        if p.zone!=SKIRT || v[0]<0.0 || v[0]>12.0 || !whole(v[1],16.0) {
+            fail DslError{message:"skirt hem expects lift 0..12 cm and 1..16 waves"}
+        }
+        p.hem=v[0]
+        p.waves=v[1].to_u64()
+    } else if k=="lining" {p.lining=color}
+    else if k=="trim" {
+        if v[0]<0.0 || v[1]>100.0 || v[1]-v[0]<0.5 || p.trims.len()>=6 {fail DslError{message:"up to six trims, each at least 0.5 percent wide within 0..100"}}
+        p.trims.push(Trim{paint:color,low:v[0]*0.01,high:v[1]*0.01})
+    } else if k=="ornament" {
+        if !whole(v[0],36.0) || v[1]<0.0 || v[1]>100.0 || v[2]<0.3 || v[2]>8.0 || p.motifs.len()>=4 {
+            fail DslError{message:"up to four ornaments with count 1..36, position 0..100 and width 0.3..8 cm"}
+        }
+        p.motifs.push(Embroidery{paint:color,motif:cmd.id,count:v[0].to_u64(),position:v[1]*0.01,width:v[2]})
+    } else if k=="plates" {
+        if !whole(v[0],8.0) || !whole(v[1],16.0) || v[2]<1.0 || v[2]>35.0 {
+            fail DslError{message:"plates expects 1..8 rows, 1..16 columns and 1..35 percent spacing"}
+        }
+        p.rows=v[0].to_u64()
+        p.columns=v[1].to_u64()
+        p.rim=color
+        p.joint_gap=v[2]*0.01
+    }
+}
+
+priv fn expand_pattern(env:Program,code:Vec<Instruction>,start:u64,values:Vec<f32>,paints:Vec<str>,mut run:Expansion) fails {DslError} {
+    let head=code[start]
+    let p=blank_pattern(head.id,lookup_id(paints,head.label))
+    let seen:Vec<str>=[]
+    for i in (start+1)..head.jump {
+        let cmd=code[i]
+        run.source=cmd.source.clone()
+        if cmd.kind!="trim" && cmd.kind!="ornament" && seen.contains(cmd.kind) {
+            fail DslError{message:"duplicate ${cmd.kind} in pattern"}
+        }
+        seen.push(cmd.kind.clone())
+        let v:Vec<f32>=[]
+        for f in cmd.args {
+            let n=evaluate(f,values,env.funcs,mut run.fuel,0)?
+            v.push(n)
+        }
+        detail(mut p,cmd,v,lookup_id(paints,cmd.label))?
+    }
+    run.source=head.source.clone()
+    if p.profile.is_empty() {fail DslError{message:"pattern requires a profile"}}
+    if p.hem>0.3*(p.profile[p.profile.len()-2]-p.profile[0]) {fail DslError{message:"hem lift too large for skirt length"}}
+    if p.rows>0 && (p.folds>0 || p.waves>0) {fail DslError{message:"put folds and hems on the layer under plates"}}
+    let copies:u64=if p.zone==SLEEVES {2} else {1}
+    let cost=copies*(2800+std.num.max(p.folds,p.waves)*240+p.columns*p.rows*105+p.motifs.len()*900)
+    if cost>run.fuel || run.patterns.len()>=24 {fail DslError{message:"garment work limit exceeded"}}
+    run.fuel-=cost
+    run.patterns.push(move p)
+}

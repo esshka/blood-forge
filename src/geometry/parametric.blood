@@ -1,0 +1,78 @@
+namespace forge
+
+priv fn sample_count(n:f32,wrapped:bool) -> u64 fails {DslError} {
+    if n<1.0 || (wrapped && n<3.0) || n>64.0 || n!=std.f32.floor(n) {
+        fail DslError{message:"surface resolution must be 1..64 cells or 3..64 for a wrapped axis"}
+    }
+    n.to_u64()
+}
+
+// Store periodic seams once. A positive thickness offsets the back along the
+// averaged normal and connects only those boundaries that remain unwrapped.
+priv fn parametric_mesh(cmd:Instruction,values:Vec<f32>,funcs:Vec<ScalarFn>,mut fuel:u64,paint:u64) -> Mesh fails {DslError} {
+    let wrap_u=cmd.id%2==1
+    let wrap_v=cmd.id>=2
+    let nu=sample_count(evaluate(cmd.args[0],values,funcs,mut fuel,0)?,wrap_u)?
+    let nv=sample_count(evaluate(cmd.args[1],values,funcs,mut fuel,0)?,wrap_v)?
+    let h=if cmd.args.len()==6 {evaluate(cmd.args[5],values,funcs,mut fuel,0)?} else {0.0}
+    if h<0.0 || h>20.0 || (h>0.0 && h<0.05) {fail DslError{message:"surface thickness must be 0 or 0.05..20"}}
+    let cols=if wrap_u {nu} else {nu+1}
+    let rows=if wrap_v {nv} else {nv+1}
+    let m=empty_mesh()
+    let uv=values.clone()
+    let n=uv.len()
+    uv.push(0.0)
+    uv.push(0.0)
+    for j in 0..rows {
+        uv[n+1]=j.to_f32()/nv.to_f32()
+        for i in 0..cols {
+            uv[n]=i.to_f32()/nu.to_f32()
+            let x=evaluate(cmd.args[2],uv,funcs,mut fuel,0)?
+            let y=evaluate(cmd.args[3],uv,funcs,mut fuel,0)?
+            let z=evaluate(cmd.args[4],uv,funcs,mut fuel,0)?
+            if std.f32.abs(x)>180.0 || std.f32.abs(y)>180.0 || std.f32.abs(z)>180.0 {
+                fail DslError{message:"surface sample outside -180..180"}
+            }
+            m.points.push(xyz(x,y,z))
+        }
+    }
+    for j in 0..nv {
+        for i in 0..nu {
+            let a=j*cols
+            let b=((j+1)%rows)*cols
+            let next=(i+1)%cols
+            quad(mut m,a+i,a+next,b+next,b+i,paint)?
+        }
+    }
+    if h>0.0 {
+        let normals=smooth_normals(m)
+        let count=m.points.len()
+        for i in 0..count {
+            if length3(normals[i])<0.9 {fail DslError{message:"ambiguous surface normal"}}
+            let q=sub(m.points[i],times(normals[i],h))
+            m.points.push(q)
+        }
+        let front=m.faces.len()
+        for i in 0..front {
+            let f=m.faces[i]
+            triangle(mut m,count+f.c,count+f.b,count+f.a,paint)?
+        }
+        if !wrap_v {
+            for i in 0..nu {
+                let k=(i+1)%cols
+                let last=nv*cols
+                quad(mut m,i+count,k+count,k,i,paint)?
+                quad(mut m,last+k+count,last+i+count,last+i,last+k,paint)?
+            }
+        }
+        if !wrap_u {
+            for j in 0..nv {
+                let a=j*cols
+                let b=((j+1)%rows)*cols
+                quad(mut m,b+count,a+count,a,b,paint)?
+                quad(mut m,a+nu+count,b+nu+count,b+nu,a+nu,paint)?
+            }
+        }
+    }
+    m
+}

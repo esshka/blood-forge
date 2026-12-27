@@ -1,0 +1,157 @@
+namespace forge
+
+priv struct ExpressionCue { frame:u64, values:Vec<f32>, curve:u64 }
+@derive(Copy)
+priv struct BlinkCue { frame:u64, duration:u64, side:u64 }
+
+priv struct FacePlan {
+    dialogue:Dialogue, enabled:bool, traits:Map<str,f32>, paints:Map<str,str>, mixes:Map<str,Vec<f32>>,
+    cues:Vec<ExpressionCue>, blinks:Vec<BlinkCue>
+}
+
+priv fn face_plan() -> FacePlan {
+    FacePlan{dialogue:dialogue(),enabled:false,traits:Map.new(),paints:Map.new(),mixes:Map.new(),cues:[],blinks:[]}
+}
+
+priv fn face_options() -> Map<str,Vec<str>> {
+    let fields=Map.new<str,Vec<str>>()
+    fields.insert("skull",["width","height","depth","jaw","chin","cheeks"])
+    fields.insert("eyes",["width","height","spacing","tilt","level"])
+    fields.insert("lids",["upper","lower","lash","wing"])
+    fields.insert("iris",["size","pupil","shine","rim","color"])
+    fields.insert("nose",["width","depth","bridge","level"])
+    fields.insert("lips",["width","upper","lower","level","color"])
+    fields.insert("brows",["width","thickness","arch","tilt","level","color"])
+    fields
+}
+
+priv fn face_schema() -> str {
+    let out="\"face\":{\"regions\":${std.json.encode(face_options())},\"shapes\":${std.json.encode(shape_names())},"
+    out.push("\"emotions\":${std.json.encode(expression_names())},\"weights\":\"0..100, gaze_x and gaze_y -100..100\",")
+    out.push("\"commands\":[\"face region option=value ...\",\"blendshape name channel=weight ...\",")
+    out.push("\"emotion name shape=weight ...\",\"expression frame shape=weight ... [curve=ease|line|hold]\",")
+    out.push("\"blink start [duration=6 side=both|left|right]\"],\"override\":\"--blend name=weight\",\"view\":\"--face-view\"},")
+    out
+}
+
+priv fn facial_range(zone:str,k:str,x:f32) -> f32 fails {DslError} {
+    if k=="tilt" {return checked_value(k,x,-22.0,22.0)?}
+    if k=="level" {return checked_value(k,x,-0.8,0.8)?}
+    if k=="arch" {return checked_value(k,x,-0.7,0.9)?}
+    if zone=="skull" {
+        if k=="jaw" || k=="chin" {return checked_value(k,x,0.72,1.28)?}
+        if k=="height" {return checked_value(k,x,0.93,1.07)?}
+        return checked_value(k,x,0.88,1.12)?
+    }
+    if k=="spacing" {return checked_value(k,x,0.84,1.16)?}
+    if zone=="eyes" || k=="size" || k=="width" {return checked_value(k,x,0.65,1.35)?}
+    if k=="shine" || k=="wing" {return checked_value(k,x,0.0,1.8)?}
+    if k=="pupil" {return checked_value(k,x,0.18,0.85)?}
+    checked_value(k,x,0.4,1.8)?
+}
+
+priv fn facial_region(words:Vec<str>,mut plan:FacePlan,mut env:Program) fails {DslError} {
+    if words.len()<3 {fail DslError{message:"expected face region key=value"}}
+    let zone=words[1]
+    let fields=face_options()
+    let keys=fields.get(zone) ?? []
+    if keys.is_empty() {fail DslError{message:"unknown face region $zone"}}
+    for j in 2..words.len() {
+        let (k,expr)=assignment(words[j])?
+        if !keys.contains(k) {fail DslError{message:"unknown $zone option $k"}}
+        let field="$zone.$k"
+        if plan.traits.contains(field) || (k=="color" && plan.paints.contains(zone)) {
+            fail DslError{message:"duplicate face option $field"}
+        }
+        if k=="color" {
+            if !symbol_id(expr) {fail DslError{message:"expected color=paint"}}
+            plan.paints.insert(zone.clone(),expr.clone())
+        } else {
+            let value=facial_range(zone,k,scalar(expr,mut env)?)?
+            plan.traits.insert(field.clone(),value)
+        }
+    }
+    plan.enabled=true
+}
+
+priv fn mix_weight(mut values:Vec<f32>,name:str,n:f32,plan:FacePlan) fails {DslError} {
+    let id=lookup_id(shape_names(),name)
+    if id!=std.u64.MAX {
+        values[id]+=checked_value(name,n,shape_low(id).to_f32(),100.0)?
+        return
+    }
+    let strength=checked_value(name,n,0.0,100.0)?*0.01
+    let preset=lookup_id(expression_names(),name)
+    let mix=if preset!=std.u64.MAX {emotion_pose(preset)} else {plan.mixes.get(name) ?? []}
+    if mix.is_empty() {fail DslError{message:"unknown blend shape or emotion $name"}}
+    for i in 0..FACE_COUNT {values[i]+=mix[i]*strength}
+}
+
+priv fn saturate_face(mut values:Vec<f32>) {
+    for i in 0..FACE_COUNT {values[i]=std.num.clamp(values[i],shape_low(i).to_f32(),100.0)}
+}
+
+priv fn cue_frame(expr:str,mut env:Program) -> u64 fails {DslError} {
+    let n=scalar(expr,mut env)?
+    if n<0.0 || n>MAX_FRAME.to_f32() || std.f32.floor(n)!=n {fail DslError{message:"expected whole frame in 0..$MAX_FRAME"}}
+    n.to_u64()
+}
+
+priv fn face_line(words:Vec<str>,mut plan:FacePlan,mut env:Program) fails {DslError} {
+    let cmd=words[0]
+    if cmd=="face" {facial_region(words,mut plan,mut env)?
+        return}
+    let blink=cmd=="blink"
+    let pose=cmd=="expression"
+    if words.len()<2 || (!blink && words.len()<3) {fail DslError{message:"missing $cmd arguments"}}
+    let title=words[1]
+    let frame=if blink || pose {cue_frame(title,mut env)?} else {0}
+    let duration:u64=6
+    let side:u64=0
+    let curve:u64=0
+    let seen:Vec<str>=[]
+    let values=zero_face()
+    for j in 2..words.len() {
+        let (k,v)=assignment(words[j])?
+        if seen.contains(k) {fail DslError{message:"repeated $cmd option $k"}}
+        seen.push(k.clone())
+        if blink {
+            if k=="duration" {
+                duration=cue_frame(v,mut env)?
+                if duration<2 || duration>120 {fail DslError{message:"blink duration must be 2..120"}}
+            } else if k=="side" {
+                side=lookup_id(["both","left","right"],v)
+                if side>2 {fail DslError{message:"blink side must be both, left or right"}}
+            } else {fail DslError{message:"unknown blink option $k"}}
+        } else if pose && k=="curve" {
+            curve=lookup_id(["ease","line","hold"],v)
+            if curve>2 {fail DslError{message:"expected curve=ease, line or hold"}}
+        } else {
+            let n=scalar(v,mut env)?
+            mix_weight(mut values,k,n,plan)?
+        }
+    }
+    saturate_face(mut values)
+    if blink || pose {
+        if plan.cues.len()+plan.blinks.len()>=256 {fail DslError{message:"at most 256 facial events"}}
+        plan.enabled=true
+        if blink {
+            if frame+duration>MAX_FRAME {fail DslError{message:"blink ends past the timeline limit"}}
+            for old in plan.blinks {
+                if frame<old.frame+old.duration && old.frame<frame+duration && (old.side==0 || side==0 || side==old.side) {
+                    fail DslError{message:"overlapping blinks on the same eye"}
+                }
+            }
+            plan.blinks.push(BlinkCue{frame,duration,side})
+        } else {
+            if seen.len()==1 && seen[0]=="curve" {fail DslError{message:"expression requires a weight"}}
+            for cue in plan.cues {if frame==cue.frame {fail DslError{message:"duplicate expression frame $frame"}}}
+            plan.cues.push(ExpressionCue{frame,values:move values,curve})
+        }
+    } else {
+        if !symbol_id(title) || shape_names().contains(title) || expression_names().contains(title) ||
+            plan.mixes.contains(title) || title=="curve" {fail DslError{message:"invalid or duplicate expression name $title"}}
+        if plan.mixes.len()>=64 {fail DslError{message:"at most 64 named facial mixes"}}
+        plan.mixes.insert(title.clone(),move values)
+    }
+}

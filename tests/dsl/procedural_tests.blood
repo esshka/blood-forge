@@ -1,0 +1,79 @@
+namespace forge
+
+test "Forge/3 builds independent instances with defaults, named arguments and mount expressions" {
+    let source="Forge/3\nname=Echo\nparam n = 6 in 3..24\nlet span = 9\nheight=160 + n\nfn angle(i) = 360*i/n\npart crown(r, h=3)\nrepeat i in 0..n\nrotate y angle(i)\ntranslate 0 18 r\ncrystal gold 1 h\nend\nend\nend\nend\nequip crown(span) head\nequip crown(h=4, r=span+1) waist at=0,(n + 2),0 scale=(n/8)"
+    let msg=""
+    let .Some(d)=procedural(source,[],["--param","n=8"],mut msg) else {assert false
+        return}
+    assert d.body[0]==168 && d.plan.items.len()==2 && d.plan.items[1].at.y==10.0
+    assert d.plan.library[0].shapes.len()==8 && d.plan.library[1].shapes.len()==8
+    assert d.plan.library[0].shapes[0].values[4]==3.0 && d.plan.library[1].shapes[0].values[4]==4.0
+    let b=measure(d.body)
+    let m=actor_mesh(d,b,true)
+    let a=starter_motion(d)
+    let rig=skeleton(b,angle_frame(a))
+    let rest=m.points.clone()
+    deform(mut m,rest,mut rig)
+    assert valid_actor(m,d.colors.len(),rig.len())
+    let report=actor_report(d,m,a,true,simulation(m,m.points,d.plan.physics),true)
+    assert report.contains("\"shapes\":16") && report.contains("\"format\":\"Forge/3\"")
+}
+
+test "Forge/3 combines static and procedural libraries and preserves the failing source line" {
+    let recipe="Forge/3\nname=Iris\nuse Legacy.parts\nuse Bands.parts\nequip badge head\nequip jacket(3) torso"
+    let legacy=Source{file:"Legacy.parts",data:"Parts/1\npart badge\ngem gold 0 0 0 1 2\nend"}
+    let bands=Source{file:"Bands.parts",data:"Parts/2\npart jacket(n)\nrepeat i in 0..n\nlet y = 20 + 5*i\nband steel y y+4 1\nend\nend"}
+    let files:Vec<Source>=[legacy,bands]
+    let msg=""
+    let .Some(d)=compile_design(recipe,files,mut msg) else {assert false
+        return}
+    assert d.plan.items.len()==2 && d.plan.library[1].shapes.len()==3
+    files[1].data="Parts/2\npart jacket(n)\nband gold 2 (n/0) 1\nend"
+    assert compile_design(recipe,files,mut msg).is_none() && msg.contains("Bands.parts line 3") && msg.contains("division")
+    files[1].data="Parts/2\npart jacket(n)\nband gold 2 missing 1\nend"
+    assert compile_design(recipe,files,mut msg).is_none() && msg.contains("Bands.parts line 3") && msg.contains("missing")
+}
+
+test "bad overrides, geometry, hand conflicts and extra parameters fail closed" {
+    let msg=""
+    let p="Forge/3\nname=Echo\nparam sides = 8 in 4..16\npart bell(n=sides)\ncrystal jewel n 2\nend\n"
+    for arg in ["sides=0","sides=17","sides=NaN","nothing=10","sides=1+2"] {
+        assert procedural(p,[],["--param",arg.clone()],mut msg).is_none()
+    }
+    assert procedural(p,[],["--param","sides=7","--param","sides=9"],mut msg).is_none()
+    for line in ["equip bell(5,5) head","equip bell(x=1) hair","equip bell(0) right_hand",
+        "equip bell() left_hand\nbow=123","equip bell() invalid","equip bell() head turn=0,0,x",
+        "part broken\nif 0\ncrystal missing 2 3\nend\nend","height=170.5","equip bell() torso"] {
+        assert parse_design("$p$line",mut msg).is_none() && !msg.is_empty()
+    }
+}
+
+test "a live parameter edit recompiles the library and preserves user changes on failure" {
+    provide {std.sys.MemFs} {
+        let path="/Crown.forge"
+        std.sys.write_text(path,"Forge/3\nname=Rune\nparam n = 6 in 0..16\nparam h = 1.5 in 1..3\nuse Gems.parts\nequip gems(n) head")?
+        std.sys.write_text("/Gems.parts","Parts/2\npart gems(k)\nrepeat i in 0..k\ntranslate i 0 0\ncrystal gold 1 h\nend\nend\nend")?
+        let e=new_editor()
+        e.actor="Rune"
+        let d=base_design()
+        let a=new_motion()
+        let options:Vec<str>=["--param","n=9"]
+        assert reload_design(path,options,mut d,mut e,mut a)
+        assert e.knobs && d.plan.library[0].shapes.len()==9
+        e.params[0]=179
+        assert dial_value(d.plan.controls[0],1165)==8.0
+        assert dial_value(d.plan.controls[1],1165)==2.0
+        assert dial_change(path,0,8.0,mut d,mut e)
+        assert e.params[0]==179 && d.plan.library[0].shapes.len()==8
+        let saved=packed_params(d.plan)
+        assert !dial_change(path,0,0.0,mut d,mut e)
+        assert e.notice.contains("no geometry") && packed_params(d.plan)==saved
+        std.sys.write_text("/saved.params",saved)?
+        assert reload_design(path,options,mut d,mut e,mut a)
+        assert d.plan.library[0].shapes.len()==9
+        let preset:Vec<str>=["--preset","/saved.params"]
+        assert reload_design(path,preset,mut d,mut e,mut a)
+        assert d.plan.library[0].shapes.len()==8 && packed_params(d.plan)==saved
+        assert preset_args("ForgeParams/1\nn=4\nn=8").is_none()
+    }
+}

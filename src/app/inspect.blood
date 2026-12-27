@@ -1,0 +1,176 @@
+namespace forge
+
+priv fn arg_value(args:Vec<str>,flag:str) -> str {
+    let value=""
+    for i in 0..args.len() {
+        if args[i]!=flag {continue}
+        if !value.is_empty() || i+1>=args.len() || args[i+1].starts_with("--") {return ""}
+        value=args[i+1].clone()
+    }
+    value
+}
+
+priv fn modular_schema() -> str {
+    let slots_json=Map.new<str,Vec<str>>()
+    for slot in slots() {slots_json.insert(slot.field.clone(),slot.values.clone())}
+    let out="{\"header\":\"Forge/2\",\"slots\":${std.json.encode(slots_json)},"
+    out.push("\"face\":{\"fields\":${std.json.encode(facial_fields())},\"min\":85,\"max\":115,\"default\":100},")
+    out.push("\"materials\":${std.json.encode(role_names())},\"sockets\":${std.json.encode(sockets())},")
+    out.push("\"equipment\":[\"ears\",\"ponytail\",\"cloak\",\"arrows\",\"bow\"],")
+    out.push("\"declarations\":[\"use Name.parts\",\"paint name=RRGGBB\",\"part name\",\"end\",")
+    out.push("\"equip name socket [at=x,y,z] [turn=x,y,z] [scale=0.25..2] [tint=material]\"],")
+    out.push("\"shapes\":{\"oval\":\"material x y z rx ry rz [roll]\",\"box\":\"material x y z rx ry rz [roll]\",")
+    out.push("\"rod\":\"material x1 y1 z1 x2 y2 z2 r1 r2\",\"gem\":\"material x y z rx ry\",")
+    out.push("\"band\":\"material bottomPercent topPercent clearanceCm (torso only)\",")
+    out.push("\"loft\":\"material (x y z rx rz)*2..16 ascending in y\"}}")
+    out
+}
+
+priv fn design_schema() -> str {
+    let out="{\"header\":\"Forge/1\",\"syntax\":\"field=value\",\"required\":[\"name\"],\"body\":{"
+    let fields=body_fields()
+    let lo=minima()
+    let hi=maxima()
+    let initial=defaults()
+    for i in 0..fields.len() {
+        if i>0 {out.push(",")}
+        out.push("\"${fields[i]}\":{\"min\":${lo[i]},\"max\":${hi[i]},\"default\":${initial[i]}}")
+    }
+    out.push("},\"equipment\":{")
+    let kit=kit_fields()
+    let low=kit_minima()
+    let high=kit_caps()
+    for i in 0..kit.len() {
+        if i>0 {out.push(",")}
+        out.push("\"${kit[i]}\":{\"min\":${low[i]},\"max\":${high[i]},\"off\":0}")
+    }
+    out.push("},\"colors\":{")
+    let colors=color_fields()
+    for i in 0..colors.len() {
+        if i>0 {out.push(",")}
+        out.push("\"${colors[i]}\":\"RRGGBB\"")
+    }
+    out.push("},\"joints\":{")
+    let names=joint_names()
+    for i in 0..CHANNELS {
+        let (low_angle,high_angle)=limits(i)
+        if i>0 {out.push(",")}
+        out.push("\"${names[i]}\":{\"min\":$low_angle,\"max\":$high_angle}")
+    }
+    out.push("},\"forge2\":${modular_schema()},\"forge3\":${language_schema()}}\n")
+    out
+}
+
+priv fn valid_actor(m:Mesh,materials:u64,bones:u64) -> bool {
+    let n=m.points.len()
+    if n==0 || m.faces.is_empty() || m.weights.len()!=n || bones!=BONE_COUNT {return false}
+    for p in m.points {if !(dot3(p,p)<100.0) {return false}}
+    for w in m.weights {
+        if w.joint>=bones || !(w.weight>=0.0 && w.weight<=1.0) {return false}
+    }
+    for f in m.faces {
+        if f.a>=n || f.b>=n || f.c>=n || f.paint>=materials || !(length3(f.normal)>0.99) {return false}
+    }
+    true
+}
+
+priv fn actor_report(d:Design,m:Mesh,a:Motion,ok:bool,sim:Simulation,physics:bool) -> str {
+    let name=d.name
+    let out="{\"name\":\"$name\",\"valid\":$ok,\"vertices\":${m.points.len()},\"triangles\":${m.faces.len()},"
+    if d.plan.modular {
+        let fields=Map.new<str,str>()
+        let table=slots()
+        for i in 0..table.len() {fields.insert(table[i].field.clone(),d.plan.choices[i].clone())}
+        let features=Map.new<str,u64>()
+        let names=facial_fields()
+        for i in 0..names.len() {features.insert(names[i].clone(),d.plan.features[i])}
+        out.push("\"face\":${std.json.encode(features)},")
+        let available:Vec<str>=[]
+        for part in d.plan.library {if !available.contains(part.name) {available.push(part.name.clone())}}
+        let version=if d.plan.procedural {"Forge/3"} else {"Forge/2"}
+        if d.plan.procedural {
+            if d.plan.face.enabled {out.push(face_report(d.plan.face,a,m.morph.live))}
+            if d.plan.face.dialogue.enabled {out.push(dialogue_report(d.plan.face.dialogue,m.morph.live,a))}
+            if !d.plan.layers.is_empty() {out.push(groom_report(d.plan))}
+            out.push(cloth_report(d.plan.physics,sim,physics))
+            if !d.plan.patterns.is_empty() {out.push(tailoring_report(d.plan,m))}
+            for name in d.plan.components {if !available.contains(name) {available.push(name.clone())}}
+            let n:u64=0
+            for item in d.plan.items {n+=d.plan.library[item.part].shapes.len()}
+            out.push("\"surfaceBindings\":${m.bindings.len()},\"controls\":${std.json.encode(d.plan.controls)},\"params\":${std.json.encode(d.plan.params)},\"shapes\":$n,")
+        }
+        out.push("\"format\":\"$version\",\"slots\":${std.json.encode(fields)},\"parts\":${std.json.encode(available)},\"equipped\":[")
+        for i in 0..d.plan.items.len() {
+            let g=d.plan.items[i]
+            if i>0 {out.push(",")}
+            out.push("{\"part\":\"${d.plan.library[g.part].name}\",\"socket\":\"${g.socket}\",\"attached\":${g.snap}}")
+        }
+        out.push("],")
+    }
+    let v=angle_frame(a)
+    let names=joint_names()
+    out.push("\"angles\":{")
+    for i in 0..CHANNELS {
+        if i>0 {out.push(",")}
+        out.push("\"${names[i]}\":${v[i]}")
+    }
+    out.push("},")
+    out.push("\"bones\":$BONE_COUNT,\"mail_links\":${m.mail_links},\"keys\":${a.keys.len()},\"frame\":${cursor(a)}}\n")
+    out
+}
+
+priv fn tailoring_report(w:Wardrobe,m:Mesh) -> str {
+    let plates:u64=0
+    let parts=""
+    let zones=regions()
+    for i in 0..w.patterns.len() {
+        let p=w.patterns[i]
+        let count=if p.zone==SLEEVES {2} else {1}
+        plates+=count*p.rows*p.columns
+        if i>0 {parts.push(",")}
+        parts.push("{\"region\":\"${zones[p.zone]}\",\"material\":\"${w.paints[p.paint]}\",\"profile\":${std.json.encode(p.profile)},")
+        parts.push("\"arc\":[${p.center},${p.span}],\"folds\":${p.folds},\"thickness\":${p.thickness},\"gap\":${p.gap},")
+        parts.push("\"rows\":${p.rows},\"columns\":${p.columns}}")
+    }
+    "\"tailoring\":{\"panels\":${m.panels.len()},\"plates\":$plates,\"ornaments\":${m.ornaments},\"patterns\":[$parts]},"
+}
+
+priv fn cloth_report(config:Dynamics,sim:Simulation,enabled:bool) -> str {
+    let on=enabled && sim.count>0
+    let out="\"physics\":{\"engine\":\"XPBD\",\"enabled\":$on,\"hz\":60,"
+    out.push("\"particles\":${sim.count},\"pinned\":${sim.pinned},\"constraints\":${sim.constraints},")
+    out.push("\"weather\":${std.json.encode(config.weather)},\"fabrics\":{")
+    for i in 0..config.names.len() {
+        if i>0 {out.push(",")}
+        out.push("\"${config.names[i]}\":${std.json.encode(config.fabrics[i])}")
+    }
+    out.push("},\"patches\":[")
+    let kinds:Vec<str>=["cloak","skirt","hair","ribbon","hair"]
+    for i in 0..sim.cages.len() {
+        if i>0 {out.push(",")}
+        let c=sim.cages[i]
+        out.push("{\"kind\":\"${kinds[c.patch.kind]}\",\"fabric\":\"${config.names[c.patch.fabric]}\",\"points\":${c.net.nodes.len()}}")
+    }
+    out.push("]},")
+    out
+}
+
+priv fn groom_report(w:Wardrobe) -> str {
+    let locks:u64=0
+    let layers:Vec<str>=[]
+    let active:u64=0
+    for g in w.groom.guides {if g.fabric!=std.u64.MAX {active+=1}}
+    for h in w.layers {
+        let n=hair_locks(h)
+        locks+=n
+        let (_,_,id)=lock_material(h,w.paints,w.physics)
+        let material=if id==std.u64.MAX || h.kind=="scalp" {"rigid"} else {w.physics.names[id].clone()}
+        let row="{\"kind\":\"${h.kind}\",\"paint\":\"${h.paint}\",\"locks\":$n,"
+        row.push("\"values\":${std.json.encode(h.values)},\"points\":${std.json.encode(h.points)},")
+        row.push("\"accent\":\"${h.accent}\",\"tie\":\"${h.tie}\",\"fabric\":\"$material\"}")
+        layers.push(move row)
+    }
+    let out="\"hair\":{\"vertices\":${w.groom.points.len()},\"locks\":$locks,\"guides\":${w.groom.guides.len()},"
+    out.push("\"dynamicGuides\":$active,\"layers\":[${std.text.join(layers,",")}]},")
+    out
+}

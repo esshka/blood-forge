@@ -1,0 +1,54 @@
+namespace forge
+
+// Cache generated triangles in the evaluated recipe. Animation only needs to
+// deform them, and rebuilding proportions can reuse the same local geometry.
+priv fn push_generated(mut run:Expansion,move m:Mesh,frame:LocalFrame,paint:u64) fails {DslError} {
+    if m.faces.is_empty() {fail DslError{message:"operation produced an empty mesh"}}
+    if run.shapes.len()>=256 || m.points.len()>run.fuel {fail DslError{message:"generated geometry exceeds budget"}}
+    for shape in run.shapes {
+        if shape.kind=="band" {fail DslError{message:"cannot mix fitted and rigid shapes"}}
+    }
+    run.fuel-=m.points.len()
+    run.shapes.push(ShapeSpec{frame,paint,kind:"generated",values:[],data:move m})
+}
+
+priv fn reflect_shapes(mut run:Expansion,first:u64,parent:LocalFrame,axis:str) fails {DslError} {
+    let dir=if axis=="x" {xyz(1.0,0.0,0.0)} else if axis=="y" {xyz(0.0,1.0,0.0)} else {xyz(0.0,0.0,1.0)}
+    let normal=rotate(parent.rotation,dir)
+    let stop=run.shapes.len()
+    if first==stop {fail DslError{message:"empty mirror block"}}
+    for i in first..stop {
+        if run.shapes[i].kind=="band" {fail DslError{message:"a band cannot be mirrored"}}
+        let paint=run.shapes[i].paint
+        let m=empty_mesh()
+        build_shape(mut m,run.shapes[i],paint)
+        for p in mut m.points {p=sub(p,times(normal,2.0*dot3(normal,sub(p,parent.offset))))}
+        for f in mut m.faces {
+            let a=f.a
+            f.a=f.b
+            f.b=a
+            f.normal=sub(f.normal,times(normal,2.0*dot3(normal,f.normal)))
+        }
+        push_generated(mut run,move m,local_frame(),paint)?
+    }
+}
+
+priv fn closed_surface(m:Mesh) -> bool {
+    if m.faces.is_empty() {return false}
+    let edges=Set.new<u64>()
+    let n=m.points.len()
+    for f in m.faces {
+        for k in [f.a*n+f.b,f.b*n+f.c,f.c*n+f.a] {
+            if !edges.insert(k) {return false}
+        }
+    }
+    for f in m.faces {
+        if !edges.contains(f.b*n+f.a) || !edges.contains(f.c*n+f.b) || !edges.contains(f.a*n+f.c) {return false}
+    }
+    true
+}
+priv fn mesh_volume(m:Mesh) -> f32 {
+    let volume:f32=0.0
+    for f in m.faces {volume+=dot3(m.points[f.a],cross(m.points[f.b],m.points[f.c]))/6.0}
+    volume
+}

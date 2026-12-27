@@ -1,0 +1,28 @@
+namespace forge
+
+test "correctives preserve the bind shape and widen a bent knee without moving the sole" {
+    let b=measure(defaults())
+    let m=avatar(b,false)
+    let rest=m.points.clone()
+    let a=new_motion()
+    let neutral_rig=skeleton(b,angle_frame(a))
+    for shape in shape_frames(neutral_rig) { assert shape.amount==0.0 }
+    a.keys[0].angles=preset(4)
+    let rig=skeleton(b,angle_frame(a))
+    let _=solve_contacts(m.weights,rest,mut rig,a)
+    apply_skin(mut m,rest,rig,false)
+    let raw=m.points.clone()
+    apply_skin(mut m,rest,rig,true)
+    let frames=shape_frames(rig)
+    let count:u64=0
+    for i in 0..m.points.len() {
+        let diff=sub(m.points[i],raw[i])
+        let joint=m.weights[i].joint
+        if joint==26 && length3(diff)>0.001 {
+            count+=1
+            assert dot3(diff,frames[26].outside)> -0.000001
+        }
+        if joint==28 || joint==51 { assert length3(diff)<0.000001 }
+    }
+    assert count>20
+}

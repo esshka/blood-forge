@@ -1,0 +1,108 @@
+namespace forge
+
+// Camera3D flattened to match raylib.h on x64. Colors use little-endian RGBA.
+@repr(C)
+@derive(Copy)
+priv struct Camera {
+    x: f32, y: f32, z: f32
+    tx: f32, ty: f32, tz: f32
+    ux: f32, uy: f32, uz: f32
+    fov: f32, projection: i32
+}
+
+// raylib Font, including its embedded Texture2D and two opaque pointers.
+@repr(C)
+@derive(Copy)
+priv struct Typeface {
+    size:i32, count:i32, padding:i32, texture:u32, width:i32, height:i32
+    levels:i32, format:i32, rectangles:u64, glyphs:u64
+}
+
+@repr(C)
+@derive(Copy)
+priv struct Pixel { x:f32, y:f32 }
+
+// Win64 raylib.h layouts. Each RenderTexture contains color and depth textures.
+@repr(C)
+@derive(Copy)
+priv struct Target {
+    id:u32, color:u32, w:i32, h:i32, levels:i32, format:i32
+    depth:u32, dw:i32, dh:i32, dl:i32, df:i32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct ImageHandle { id:u32, w:i32, h:i32, levels:i32, format:i32 }
+
+@repr(C)
+@derive(Copy)
+priv struct Area { x:f32, y:f32, w:f32, h:f32 }
+
+@repr(C)
+@derive(Copy)
+priv struct Pixels { data:u64, w:i32, h:i32, levels:i32, format:i32 }
+
+priv extern service Ray {
+    fn open_audio() = "InitAudioDevice"
+    fn audio_ready() -> bool = "IsAudioDeviceReady"
+    fn close_audio() = "CloseAudioDevice"
+    fn load_voice(file:std.ffi.CStr) -> VoiceStream = "LoadMusicStream"
+    fn valid_voice(move track:VoiceStream) -> bool = "IsMusicValid"
+    fn drop_voice(move track:VoiceStream) = "UnloadMusicStream"
+    fn play_voice(move track:VoiceStream) = "PlayMusicStream"
+    fn update_voice(move track:VoiceStream) = "UpdateMusicStream"
+    fn stop_voice(move track:VoiceStream) = "StopMusicStream"
+    fn seek_voice(move track:VoiceStream,seconds:f32) = "SeekMusicStream"
+    fn voice_pitch(move track:VoiceStream,speed:f32) = "SetMusicPitch"
+    fn voice_length(move track:VoiceStream) -> f32 = "GetMusicTimeLength"
+    fn voice_time(move track:VoiceStream) -> f32 = "GetMusicTimePlayed"
+    fn texture_filter(move texture:ImageHandle,filter:i32) = "SetTextureFilter"
+    fn scale_image(move texture:ImageHandle,move src:Area,move dst:Area,move origin:Pixel,angle:f32,tint:u32) = "DrawTexturePro"
+    fn pixels(move texture:ImageHandle) -> Pixels = "LoadImageFromTexture"
+    fn write_png(move data:Pixels,path:std.ffi.CStr) -> bool = "ExportImage"
+    fn drop_pixels(move data:Pixels) = "UnloadImage"
+    fn halo(move center:Pixel,r1:f32,r2:f32,start:f32,end:f32,n:i32,tint:u32) = "DrawRing"
+    fn target(w:i32,h:i32) -> Target = "LoadRenderTexture"
+    fn drop_target(move target:Target) = "UnloadRenderTexture"
+    fn render_to(move target:Target) = "BeginTextureMode"
+    fn end_target() = "EndTextureMode"
+    fn image(move texture:ImageHandle,move src:Area,move dst:Pixel,tint:u32) = "DrawTextureRec"
+    fn load_font(path:std.ffi.CStr, size:i32, @ptr chars:[i32], count:i32) -> Typeface = "LoadFontEx"
+    fn drop_font(move font:Typeface) = "UnloadFont"
+    fn label(move font:Typeface, message:std.ffi.CStr, move pos:Pixel, size:f32, spacing:f32, color:u32) = "DrawTextEx"
+    fn line(x:i32,y:i32,x2:i32,y2:i32,color:u32) = "DrawLine"
+    fn scissor(x:i32,y:i32,width:i32,height:i32) = "BeginScissorMode"
+    fn clip_end() = "EndScissorMode"
+    fn press(button:i32) -> bool = "IsMouseButtonPressed"
+    fn flags(bits: u32) = "SetConfigFlags"
+    fn log_level(level: i32) = "SetTraceLogLevel"
+    fn open(w: i32, h: i32, title: std.ffi.CStr) = "InitWindow"
+    fn ready() -> bool = "IsWindowReady"
+    fn close() = "CloseWindow"
+    fn closing() -> bool = "WindowShouldClose"
+    fn fps(limit: i32) = "SetTargetFPS"
+    fn dt() -> f32 = "GetFrameTime"
+    fn key(k: i32) -> bool = "IsKeyPressed"
+    fn down(k: i32) -> bool = "IsKeyDown"
+    fn mouse(button: i32) -> bool = "IsMouseButtonDown"
+    fn mouse_x() -> i32 = "GetMouseX"
+    fn mouse_y() -> i32 = "GetMouseY"
+    fn wheel() -> f32 = "GetMouseWheelMove"
+    fn begin_frame() = "BeginDrawing"
+    fn end_frame() = "EndDrawing"
+    fn clear(color: u32) = "ClearBackground"
+    fn gradient(x: i32, y: i32, w: i32, h: i32, a: u32, b: u32) = "DrawRectangleGradientV"
+    fn fade(x: i32, y: i32, w: i32, h: i32, a: u32, b: u32) = "DrawRectangleGradientH"
+    fn bar(x: i32, y: i32, w: i32, h: i32, color: u32) = "DrawRectangle"
+    fn ellipse(x:i32,y:i32,rx:f32,ry:f32,color:u32) = "DrawEllipse"
+    fn dot(x: i32, y: i32, radius: f32, color: u32) = "DrawCircle"
+    fn text(msg: std.ffi.CStr, x: i32, y: i32, size: i32, color: u32) = "DrawText"
+    fn camera(move cam: Camera) = "BeginMode3D"
+    fn end_camera() = "EndMode3D"
+    fn flush() = "rlDrawRenderBatchActive"
+    fn begin(mode: i32) = "rlBegin"
+    fn end() = "rlEnd"
+    fn color(r: u8, g: u8, b: u8, a: u8) = "rlColor4ub"
+    fn point(x: f32, y: f32, z: f32) = "rlVertex3f"
+    fn snap(name: std.ffi.CStr) = "TakeScreenshot"
+}

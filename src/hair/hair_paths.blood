@@ -1,0 +1,153 @@
+namespace forge
+
+// Hair curves use head-local design centimeters. The chin is the origin.
+// Keep the guide smooth while arranging detailed locks around it.
+@derive(Copy)
+priv struct HairCurve { root:Point, first:Point, second:Point, tip:Point }
+
+priv fn hair_bezier(c:HairCurve,t:f32) -> Point {
+    let a=blend3(c.root,c.first,t)
+    let b=blend3(c.first,c.second,t)
+    let d=blend3(c.second,c.tip,t)
+    blend3(blend3(a,b,t),blend3(b,d,t),t)
+}
+
+priv fn hair_number(h:HairLayer,key:str,fallback:f32) -> f32 {h.values.get(key) ?? fallback}
+
+priv fn lock_order(i:u64,count:u64) -> f32 {
+    if count==1 {return 0.0}
+    2.0*i.to_f32()/(count-1).to_f32()-1.0
+}
+
+priv fn lock_variation(h:HairLayer,i:u64,channel:f32) -> f32 {
+    let amount=hair_number(h,"variation",0.12)
+    (lattice(hair_number(h,"seed",17.0),i.to_f32(),channel)*2.0-1.0)*amount
+}
+
+priv fn fringe_path(h:HairLayer,i:u64) -> HairCurve {
+    let u=lock_order(i,h.count)
+    let parting=hair_number(h,"parting",0.0)
+    let s:f32=if u<0.0 {-1.0} else {1.0}
+    let x=u*hair_number(h,"spread",8.7)+parting*(1.0-std.f32.abs(u))*0.47
+    let irregular=lock_variation(h,i,2.0)
+    let sweep=hair_number(h,"sweep",0.0)
+    let tip=x+s*hair_number(h,"split",0.9)*(1.0-std.f32.abs(u))+sweep+irregular*3.6
+    let y=23.0-hair_number(h,"length",11.2)-2.6*u*u+8.0*lock_variation(h,i,1.0)
+    let volume=hair_number(h,"volume",1.0)
+    HairCurve{
+        root:xyz(parting*0.66+x*0.22,23.0,0.42),
+        first:xyz(parting*0.64+x*0.46,23.0+volume,9.1+volume-1.7*u*u),
+        second:xyz(x+sweep*0.38+parting*0.56,16.8,12.5+volume*0.86-3.4*u*u),
+        tip:xyz(tip,y,11.42-0.047*tip*tip+0.4*volume)
+    }
+}
+
+priv fn mane_path(h:HairLayer,i:u64) -> HairCurve {
+    let u=lock_order(i,h.count)
+    let a=u*1.64
+    let x=std.f32.sin(a)
+    let z=std.f32.cos(a)
+    let volume=hair_number(h,"volume",1.0)
+    let length=hair_number(h,"length",45.0)*(1.0+lock_variation(h,i,1.0))
+    let end=22.4-length+3.0*u*u
+    let sweep=hair_number(h,"sweep",0.0)
+    let spread=hair_number(h,"spread",6.0)
+    let trail=hair_number(h,"trail",11.0)
+    HairCurve{
+        root:xyz(4.1*x,22.4,-2.4-4.7*z),
+        first:xyz(x*(11.5+volume),20.5,-1.3-z*(12.8+1.7*volume)),
+        second:xyz(x*(11.4+volume+spread*0.4)+sweep*0.35,9.6-length*0.36,-4.2-z*12.5-trail*0.55),
+        tip:xyz(x*(10.6+spread)+sweep+lock_variation(h,i,2.0)*5.0,end,-4.6-z*10.3-trail)
+    }
+}
+
+priv fn styled_path(h:HairLayer,i:u64) -> HairCurve {
+    if h.kind=="bangs" {return fringe_path(h,i)}
+    if h.kind=="mane" {return mane_path(h,i)}
+    let tail=h.kind=="tail"
+    let back=tail || h.kind=="braid"
+    let root=h.points.get("at") ?? if back {xyz(0.0,18.0,-11.0)} else {xyz(8.6,17.0,5.5)}
+    let length=hair_number(h,"length",if back {52.0} else {30.0})
+    let sweep=hair_number(h,"sweep",if back {0.0} else {4.0})
+    let lift=hair_number(h,"lift",if tail {7.0} else {0.0})
+    let trail=hair_number(h,"trail",if back {12.0} else {-6.5})
+    let tip=h.points.get("to") ?? plus(root,xyz(sweep,-length,-trail))
+    let delta=sub(tip,root)
+    let first=h.points.get("via") ?? plus(root,xyz(0.37*delta.x,0.13*delta.y+lift,delta.z*0.86))
+    let second=h.points.get("via2") ?? plus(root,xyz(0.78*delta.x,0.67*delta.y,delta.z*1.13))
+    if tail {
+        let u=lock_order(i,h.count)
+        let fan=hair_number(h,"spread",8.0)
+        let x=u*fan
+        let z=fan*(0.4*std.f32.sin(i.to_f32()*2.4)+lock_variation(h,i,3.0))
+        let y=length*lock_variation(h,i,1.0)
+        first=plus(first,xyz(x*0.45,1.2*u,z*0.5))
+        second=plus(second,xyz(x*1.09,y*0.4,z))
+        tip=plus(tip,xyz(x,y,z))
+    }
+    HairCurve{root,first,second,tip}
+}
+
+priv fn path_samples(h:HairLayer,c:HairCurve,steps:u64) -> Vec<Point> fails {DslError} {
+    if length3(sub(c.tip,c.root))<1.0 {fail DslError{message:"lock endpoints must be at least 1 cm apart"}}
+    let path:Vec<Point>=[]
+    for i in 0..=steps {
+        let p=hair_bezier(c,1.0-i.to_f32()/steps.to_f32())
+        if i>0 && length3(sub(p,path[i-1]))<0.001 {fail DslError{message:"repeated point on ${h.kind} path"}}
+        path.push(p)
+    }
+    path
+}
+
+@derive(Copy)
+priv struct HairFrame { across:Point, up:Point, normal:Point }
+
+// A rotation-minimizing frame carries the broad side of the lock through
+// bends. The first frame prefers the X axis so fringe faces the camera.
+priv fn hair_frames(path:Vec<Point>) -> Vec<HairFrame> fails {DslError} {
+    let frames:Vec<HairFrame>=[]
+    let across=xyz(1.0,0.0,0.0)
+    for i in 0..path.len() {
+        let lo=if i==0 {0} else {i-1}
+        let hi=std.num.min(i+1,path.len()-1)
+        let tangent=sub(path[hi],path[lo])
+        if length3(tangent)<0.0001 {fail DslError{message:"hair curve folds back onto itself"}}
+        let up=unit(tangent)
+        if i>0 {across=rotate(swing(frames[i-1].up,up),across)}
+        let side=cross(up,across)
+        let normal=if length3(side)<0.0001 {perpendicular(up)} else {unit(side)}
+        across=unit(cross(normal,up))
+        frames.push(HairFrame{across,up,normal})
+    }
+    frames
+}
+
+priv fn offset_path(h:HairLayer,guide:Vec<Point>,axes:Vec<HairFrame>,index:u64,lane:u64) -> Vec<Point> {
+    let braid=h.kind=="braid"
+    let curl=h.kind=="curl"
+    let wave=hair_number(h,"wave",if h.kind=="tail" {1.4} else {0.0})
+    let turns=hair_number(h,"turns",if braid {3.0} else if curl {2.25} else {1.0})
+    let phase=hair_number(h,"phase",0.0)*0.017453293+lane.to_f32()*2.0943951+index.to_f32()*0.81
+    let radius=hair_number(h,"radius",if braid {1.65} else {2.2})
+    let path:Vec<Point>=[]
+    for i in 0..guide.len() {
+        let t=1.0-i.to_f32()/(guide.len()-1).to_f32()
+        let angle=6.2831853*turns*t+phase
+        let envelope=ramp(t,0.0,0.26)
+        let x=wave*std.f32.sin(angle)*envelope
+        let z=wave*0.43*std.f32.cos(angle)*envelope
+        if curl {
+            let r=radius*envelope*(1.0-0.34*t)
+            x=r*std.f32.sin(angle)
+            z=r*std.f32.cos(angle)
+        } else if braid {
+            // Three phase-shifted figure eights cross alternately over
+            // and under. Their average always remains on the guide.
+            let r=radius*(0.52+0.48*ramp(t,0.0,0.1))*(1.0-0.88*ramp(t,0.78,1.0))
+            x=r*std.f32.sin(angle)
+            z=r*0.47*std.f32.sin(2.0*angle)
+        }
+        path.push(plus(guide[i],plus(times(axes[i].across,x),times(axes[i].normal,z))))
+    }
+    path
+}

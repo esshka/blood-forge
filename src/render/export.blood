@@ -1,0 +1,42 @@
+namespace forge
+
+@derive(Copy)
+priv struct Rgb { r: u8, g: u8, b: u8 }
+
+priv fn rgb(r: u8, g: u8, b: u8) -> Rgb { Rgb { r, g, b } }
+
+priv fn materials(colors: Vec<Rgb>) -> str {
+    let out = ""
+    for i in 0..colors.len() {
+        let c = colors[i]
+        let r = c.r.to_f32()/255.0
+        let g = c.g.to_f32()/255.0
+        let b = c.b.to_f32()/255.0
+        out.push("newmtl paint$i\nKd $r $g $b\n\n")
+    }
+    out
+}
+
+priv fn obj(m: Mesh, name: str) -> str {
+    let out = "# Blood Forge / ${name} / Y up\nmtllib ${name}.mtl\no ${name}\n"
+    for p in m.points { out.push("v ${p.x} ${p.y} ${p.z}\n") }
+    let normals = smooth_normals(m)
+    for n in normals { out.push("vn ${n.x} ${n.y} ${n.z}\n") }
+    let last = std.u64.MAX
+    for f in m.faces {
+        if f.paint != last {
+            out.push("usemtl paint${f.paint}\n")
+            last = f.paint
+        }
+        let a=f.a+1
+        let b=f.b+1
+        let c=f.c+1
+        out.push("f $a//$a $b//$b $c//$c\n")
+    }
+    out
+}
+
+priv fn save(m: Mesh, colors: Vec<Rgb>, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("${name}.mtl", materials(colors))?
+    std.sys.write_text("${name}.obj", obj(m,name))?
+}

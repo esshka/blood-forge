@@ -1,0 +1,144 @@
+namespace forge
+
+priv fn segment(a:Motion) -> u64 {
+    if a.keys.len()<2 {0} else {std.num.min(a.active,a.keys.len()-2)}
+}
+
+priv fn curve_slot(e:Editor,a:Motion) -> u64 {
+    if e.line.local {selected_channel(a)} else {MASTER}
+}
+
+priv fn graph_input(mut e:Editor,mut a:Motion,x:i32,y:i32,click:bool) {
+    let seg=segment(a)
+    let slot=curve_slot(e,a)
+    let c=curve_at(a.keys[seg],slot)
+    if click {
+        if in_box(x,y,18,796,116,30) {e.line.local=false}
+        if in_box(x,y,141,796,144,30) {e.line.local=true}
+        for i in 0..4 {
+            if in_box(x,y,18+i.to_i32()*69,833,65,30) {
+                checkpoint(mut e,a)
+                a.keys[seg].curves[slot]=ease(i)
+                a.dirty=true
+                a.playing=false
+            }
+        }
+        if e.line.local && in_box(x,y,18,864,266,32) {
+            checkpoint(mut e,a)
+            a.keys[seg].curves[slot]=ease(INHERIT)
+            a.dirty=true
+        }
+        if in_box(x,y,300,756,300,144) {
+            checkpoint(mut e,a)
+            let middle=curve_at(a.keys[seg],slot)
+            let u=(x.to_f32()-315.0)/268.0
+            let v=(883.0-y.to_f32())/111.0
+            let d1=(middle.x1-u)*(middle.x1-u)+(middle.y1-v)*(middle.y1-v)
+            let d2=(middle.x2-u)*(middle.x2-u)+(middle.y2-v)*(middle.y2-v)
+            e.line.drag=if d1<=d2 {3} else {4}
+            a.playing=false
+        }
+        if in_box(x,y,617,790,341,104) {
+            let best:i32=10
+            for i in 0..a.keys.len() {
+                let px=plot_x(e,a,a.keys[i].frame.to_f32())
+                let dx=std.num.max(px-x,x-px)
+                if dx<best {best=dx
+                    e.line.index=i
+                    e.line.drag=6}
+            }
+            if e.line.drag==6 {
+                checkpoint(mut e,a)
+                select_key(mut a,e.line.index)
+            }
+        }
+    }
+    if e.line.drag==3 || e.line.drag==4 {
+        let u=std.num.clamp((x.to_f32()-315.0)/268.0,0.0,1.0)
+        let v=std.num.clamp((883.0-y.to_f32())/111.0,0.0,1.0)
+        c.mode=3
+        if e.line.drag==3 {c.x1=u
+            c.y1=v}
+        else {c.x2=u
+            c.y2=v}
+        a.keys[seg].curves[slot]=c
+        a.dirty=true
+    }
+    if e.line.drag==6 {
+        let id=selected_channel(a)
+        let (lo,hi)=limits(id)
+        let t=std.num.clamp((880.0-y.to_f32())/82.0,0.0,1.0)
+        set_channel(mut a,id,lo+std.f32.round(t*(hi-lo).to_f32()).to_i32())
+    }
+}
+
+priv fn plot_x(e:Editor,a:Motion,f:f32) -> i32 {628+std.f32.round((f-e.line.start)*310.0/view_frames(e,a)).to_i32()}
+priv fn plot_y(lo:i32,hi:i32,n:f32) -> i32 {880-std.f32.round(82.0*(n-lo.to_f32())/(hi-lo).to_f32()).to_i32()}
+
+priv const AMBER:u32=0xff57bbff
+priv const SKY:u32=0xffffba77
+
+priv fn draw_graph(e:Editor,a:Motion,regular:Typeface,bold:Typeface) needs {Ray,std.mem.Arena} fails {std.Malformed} {
+    let i=segment(a)
+    let id=selected_channel(a)
+    let slot=curve_slot(e,a)
+    let c=curve_at(a.keys[i],slot)
+    let end=std.num.min(i+1,a.keys.len()-1)
+    caption(bold,"Easing    ${a.keys[i].frame}  -  ${a.keys[end].frame}",19,762,21.0,BONE)?
+    tab(regular,"Full pose",18,796,116,30,!e.line.local)?
+    tab(regular,"Channel",141,796,144,30,e.line.local)?
+    let modes:Vec<str>=["Ease","Line","Hold","Cubic"]
+    for mode in 0..4 {tab(regular,modes[mode],18+69*mode.to_i32(),833,65,30,mode==c.mode)?}
+    let inherited=a.keys[i].curves[id].mode==INHERIT
+    let hint=if e.line.local {if inherited {"Using full pose curve"} else {"Reset channel to full pose"}} else {"Drag handles to shape timing"}
+    caption(regular,hint,19,870,18.0,if inherited {DIM} else {AMBER})?
+    Ray.bar(315,772,269,112,0xff20160f)
+    Ray.bar(628,798,311,83,0xff20160f)
+    for j in 0..5 {
+        let d=j.to_i32()
+        Ray.bar(315+d*67,772,1,112,RULE)
+        Ray.bar(315,772+d*111/4,269,1,RULE)
+        Ray.bar(628,798+d*82/4,311,1,RULE)
+    }
+    let hx=315+(268.0*c.x1).to_i32()
+    let hy=883-(111.0*c.y1).to_i32()
+    let kx=315+(268.0*c.x2).to_i32()
+    let ky=883-(111.0*c.y2).to_i32()
+    Ray.line(315,883,hx,hy,SKY)
+    Ray.line(583,772,kx,ky,AMBER)
+    let last:i32=883
+    for j in 1..=268 {
+        let x=315+j.to_i32()
+        let y=883-std.f32.round(easing(c,j.to_f32()/268.0)*111.0).to_i32()
+        Ray.line(x-1,last,x,y,ACCENT)
+        Ray.line(x-1,last-1,x,y-1,ACCENT)
+        last=y
+    }
+    Ray.dot(hx,hy,6.5,SKY)
+    Ray.dot(kx,ky,6.5,AMBER)
+    let u=if cursor(a)>=a.keys[end].frame.to_f32() {1.0} else {interval(a,cursor(a)).u}
+    if end>i {Ray.dot(315+(268.0*u).to_i32(),883-(111.0*easing(c,u)).to_i32(),4.0,BONE)}
+    let (lo,hi)=limits(id)
+    let angle=std.f32.round(sample_angle(a,interval(a,cursor(a)),id)).to_i32()
+    let unit=if id>=FACE_START {"%"} else {"°"}
+    caption(bold,"${track_name(a)}   $angle$unit",626,763,20.0,BONE)?
+    caption(regular,"Value",885,764,18.0,DIM)?
+    Ray.scissor(616,787,334,108)
+    let old:i32=0
+    for j in 0..=310 {
+        let f=e.line.start+view_frames(e,a)*j.to_f32()/310.0
+        let y=plot_y(lo,hi,sample_angle(a,interval(a,f),id))
+        let x=628+j.to_i32()
+        if j>0 {Ray.line(x-1,old,x,y,SKY)
+            Ray.line(x-1,old+1,x,y+1,SKY)}
+        old=y
+    }
+    Ray.bar(plot_x(e,a,cursor(a)),798,1,83,AMBER)
+    for j in 0..a.keys.len() {
+        let x=plot_x(e,a,a.keys[j].frame.to_f32())
+        if x>=626 && x<=940 {
+            Ray.dot(x,plot_y(lo,hi,key_value(a.keys[j],id)),4.5,if j==a.active {AMBER} else {BONE})
+        }
+    }
+    Ray.clip_end()
+}

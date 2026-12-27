@@ -1,0 +1,14 @@
+namespace forge
+
+test "face measurements preserve topology at the allowed extremes" {
+    let msg=""
+    let .Some(d)=parse_design("Forge/2\nname=Test\neye_size=115\neye_spacing=115\njaw_width=85\nnose_depth=85\nmouth_width=115",mut msg) else {assert false
+        return}
+    let head=elf_head(d,true)
+    d.plan.features=Vec.filled<u64>(5,100)
+    let ref=elf_head(d,true)
+    assert head.points.len()==ref.points.len()
+    assert head.points[3].x<ref.points[3].x
+    for p in head.points {assert std.f32.is_finite(p.z)}
+    assert parse_design("Forge/2\nname=Test\neye_size=116",mut msg).is_none()
+}

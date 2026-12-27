@@ -1,0 +1,26 @@
+namespace forge
+
+test "scalar compiler respects arithmetic, degree trigonometry and bounded pure calls" {
+    let fuel:u64=2000
+    let f=formula("2 + 3*4 - -x/2",["x"],[])?
+    assert evaluate(f,[6.0],[],mut fuel,0)? ==17.0
+    let wave=ScalarFn{name:"wave",arity:1,captured:[4.0],body:formula("r*cos(angle)",["r","angle"],[])?,source:"test"}
+    let funcs:Vec<ScalarFn>=[wave]
+    let n=formula("clamp(2*wave(60), 0, 8) + 7 % 4",[],funcs)?
+    assert std.f32.abs(evaluate(n,[],funcs,mut fuel,0)? -7.0)<0.0001
+    let pred=formula("sqrt(9) + 4 >= lerp(2, 10, 0.5)",[],[])?
+    assert evaluate(pred,[],[],mut fuel,0)? ==1.0
+}
+
+test "bad formulas return diagnostics before generating geometry" {
+    for s in ["unknown","bad(1)","(2+","(2","sqrt(2,3)","1+","1 2","1e999","sin()","@","1+é"] {
+        let bad=formula(s,[],[]) catch {DslError{..} => {continue}}
+        assert bad.ops.is_empty()
+    }
+    for s in ["3/0","sqrt(-2)","clamp(0,3,2)","1e6*1e6"] {
+        let fuel:u64=32
+        let f=formula(s,[],[])?
+        let _=evaluate(f,[],[],mut fuel,0) catch {DslError{..} => {continue}}
+        assert false
+    }
+}

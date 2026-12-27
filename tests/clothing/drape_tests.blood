@@ -1,0 +1,72 @@
+namespace forge
+
+test "waist stays pinned, sleeves bend and rigid hem ornaments track the skirt after IK" {
+    let src="Forge/3\nname=Iris\noutfit=tailored\npart set\npattern skirt cloth\nprofile 0 0.5 22 2 68 9\nfolds 10 0 3 9\nornament gold star 10 88 2\nend\npattern sleeves cloth\nprofile 5 1 99 2\nornament gold stud 6 94 0.8\nend\nend\nwear set"
+    let msg=""
+    let .Some(d)=parse_design(src,mut msg) else {assert false
+        return}
+    let b=measure(d.body)
+    let m=actor_mesh(d,b,true)
+    let rest=m.points.clone()
+    let a=starter_motion(d)
+    assert m.panels.len()==3 && m.ornaments==22 && closed_surface(m)
+    let skirt=m.panels[0]
+    let waist=skirt.first+(skirt.rows-1)*skirt.cols
+    let cuff=m.panels[1].first
+    let ref=skeleton(b,angle_frame(a))
+    ground_rig(m.weights,rest,mut ref)
+    lock_foot(mut a,ref,1,true)
+    a.keys[1].angles[18]=46
+    a.keys[1].angles[21]=70
+    a.keys[1].angles[14]=81
+    a.keys[1].targets[0]=Goal{enabled:true,p:plus(ref[9].pivot,xyz(-0.04,0.14,0.14)),angle:0.0}
+    for t in [0.0f32,22.0,45.0,73.0,90.0] {
+        seek(mut a,t)
+        let rig=skeleton(b,angle_frame(a))
+        let _=solve_contacts(m.weights,rest,mut rig,a)
+        apply_skin(mut m,rest,rig,true)
+        assert valid_actor(m,d.colors.len(),rig.len())
+        assert length3(sub(m.points[waist],skin_vertex(rest[waist],m.weights[waist],rig)))<0.0001
+        if t==45.0 {
+            assert length3(sub(m.points[cuff],rest[cuff]))>0.1
+            let hem=skirt.first+skirt.cols*3/4
+            assert length3(sub(m.points[hem],move_point(rig[PELVIS],rest[hem])))>0.12
+        }
+        for pin in m.bindings {
+            let f=m.faces[pin.face_id]
+            let before=length3(sub(anchor_point(rest,f,pin.bary),rest[pin.first]))
+            let after=length3(sub(anchor_point(m.points,f,pin.bary),m.points[pin.first]))
+            assert std.f32.abs(before-after)<0.00001
+        }
+    }
+}
+
+test "a raised leg clears the skirt lining on the reference bend and poses are reversible" {
+    let msg=""
+    let code="Forge/3\nname=Probe\noutfit=tailored\npart skirt\npattern skirt cloth\nprofile 0 0.25 14 0.9 29 2.8 63 13\nlayer 0.3 0.24\nfolds 16 0.08 2.4 4\nhem 3 6\nend\nend\nwear skirt"
+    let .Some(d)=parse_design(code,mut msg) else {assert false
+        return}
+    let b=measure(d.body)
+    let m=actor_mesh(d,b,false)
+    let rest=m.points.clone()
+    let a=starter_motion(d)
+    a.keys[1].angles[18]=61
+    a.keys[1].angles[21]=87
+    let rig=skeleton(b,angle_frame(a))
+    deform(mut m,rest,mut rig)
+    let initial=m.points.clone()
+    select_key(mut a,1)
+    rig=skeleton(b,angle_frame(a))
+    deform(mut m,rest,mut rig)
+    let panel=m.panels[0]
+    let n=panel.cols*panel.rows
+    for i in panel.first..(panel.first+n) {
+        if rest[i].y>rig[PELVIS].rest.y*0.91 {continue}
+        let p=m.points[i+n]
+        assert length3(sub(leg_clearance(p,rig,25,panel),p))<0.0001
+    }
+    select_key(mut a,0)
+    rig=skeleton(b,angle_frame(a))
+    deform(mut m,rest,mut rig)
+    for i in panel.first..(panel.first+2*n) {assert length3(sub(initial[i],m.points[i]))<0.00001}
+}

@@ -1,0 +1,16 @@
+namespace forge
+
+test "sewn pieces close the lining, open side walls, hems and plate boundaries at both size limits" {
+    let src="Forge/3\nname=Atlas\noutfit=tailored\npart suit\npattern bodice cloth\nprofile 5 1 40 0 97 0.8\ntrim gold 31 34\nend\npattern sleeves lining\nprofile 0 1 34 2 100 1\nfolds 8 0.4 1 15\nend\npattern collar gold\nprofile 40 0.3 96 0.9\narc 180 284\nend\npattern skirt cloth\nprofile 0 0 19 3 60 10\nhem 4 8\nfolds 16 0 3 0\nend\npattern bodice steel\nprofile 30 0.3 85 0.4\nplates gold 3 8 5\nend\nend\nwear suit"
+    let msg=""
+    let .Some(d)=parse_design(src,mut msg) else {assert false
+        return}
+    for i in 0..2 {
+        let b=measure(if i==0 {minima()} else {maxima()})
+        let m=empty_mesh()
+        sew_outfit(mut m,b,d.plan.patterns)
+        assert m.panels.len()==29 && closed_surface(m) && mesh_volume(m)>0.0
+        assert m.weights.len()==m.points.len()
+        assert valid_actor_scaled(m,d.colors.len())
+    }
+}

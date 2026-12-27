@@ -1,0 +1,80 @@
+namespace forge
+
+// Insert each point after querying its 27 adjacent cells. The largest
+// diameter bounds the search. Hash aliases only add narrow-phase checks.
+@derive(Copy)
+priv struct Neighbor { patch:u64, node:u64, next:u64 }
+
+priv fn bucket(x:i64,y:i64,z:i64) -> u64 {
+    let index=(x+31*y+997*z)%4093
+    ((index+4093)%4093).to_u64()
+}
+
+priv fn nearby(c:Cage,a:u64,b:u64) -> bool {
+    let width=c.width
+    let ay=a/width
+    let by=b/width
+    if ay+2<by || by+2<ay {return false}
+    let x=a%width
+    let y=b%width
+    let distance=std.num.max(x,y)-std.num.min(x,y)
+    distance<=2 || (c.patch.closed && distance+2>=width)
+}
+
+// Unilateral sphere contacts are hard constraints. Skip immediate neighbors
+// linked by structural, shear or bend springs. Pins have zero inverse mass.
+priv fn separate_pair(mut cages:Vec<Cage>,i:u64,a:u64,j:u64,b:u64) {
+    if i==j && nearby(cages[i],a,b) {return}
+    let first=cages[i].net.nodes[a]
+    let last=cages[j].net.nodes[b]
+    let inv=first.inv+last.inv
+    if inv==0.0 {return}
+    let radius=cages[i].fabric.thickness+cages[j].fabric.thickness
+    let delta=sub(first.x,last.x)
+    let d2=dot3(delta,delta)
+    if d2>=radius*radius {return}
+    let d=std.f32.sqrt(d2)
+    let normal=if d>0.000001 {times(delta,1.0/d)} else {xyz(0.0,0.0,1.0)}
+    let shift=times(normal,(radius-d)/inv)
+    let left=times(shift,first.inv)
+    let right=times(shift,last.inv)
+    cages[i].net.nodes[a].x=plus(first.x,left)
+    cages[j].net.nodes[b].x=sub(last.x,right)
+    cages[i].net.nodes[a].contact=plus(first.contact,left)
+    cages[j].net.nodes[b].contact=sub(last.contact,right)
+}
+
+priv fn separate_cloth(mut cages:Vec<Cage>,bodies:Vec<Barrier>) {
+    let cell:f32=0.012
+    for c in cages {cell=std.f32.max(cell,c.fabric.thickness*2.0)}
+    let head=Vec.filled<u64>(4093,0)
+    let chain:Vec<Neighbor>=[]
+    for i in 0..cages.len() {
+        let count=cages[i].net.nodes.len()
+        for a in 0..count {
+            let p=times(cages[i].net.nodes[a].x,1.0/cell)
+            let x=std.f32.floor(p.x).to_i64()
+            let y=std.f32.floor(p.y).to_i64()
+            let z=std.f32.floor(p.z).to_i64()
+            for q in 0..27 {
+                let id=bucket(x+(q%3).to_i64()-1,y+(q/3%3).to_i64()-1,z+(q/9).to_i64()-1)
+                let cursor=head[id]
+                while cursor!=0 {
+                    let other=chain[cursor-1]
+                    separate_pair(mut cages,i,a,other.patch,other.node)
+                    cursor=other.next
+                }
+            }
+            let home=bucket(x,y,z)
+            chain.push(Neighbor{patch:i,node:a,next:head[home]})
+            head[home]=chain.len()
+        }
+    }
+    // Give solid body and floor contacts the final projection.
+    for c in mut cages {
+        let gap=c.fabric.thickness
+        for p in mut c.net.nodes {
+            if p.inv>0.0 {repel(mut p,bodies,gap)}
+        }
+    }
+}

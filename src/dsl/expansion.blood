@@ -1,0 +1,176 @@
+namespace forge
+
+@derive(Copy)
+priv struct LocalFrame { offset:Point, rotation:Rotation, size:f32, changed:bool, bevel:f32, steps:u64 }
+priv fn local_frame() -> LocalFrame {
+    LocalFrame{offset:xyz(0.0,0.0,0.0),rotation:identity(),size:1.0,changed:false,bevel:0.0,steps:0}
+}
+priv fn local_point(f:LocalFrame,p:Point) -> Point {
+    plus(f.offset,rotate(f.rotation,times(p,f.size)))
+}
+priv fn transformed(parent:LocalFrame,cmd:Instruction,values:Vec<f32>) -> LocalFrame fails {DslError} {
+    let f=parent
+    f.changed=true
+    if cmd.kind=="bevel" {
+        if values[0]<0.05 || values[0]>30.0 || values[1]!=std.f32.floor(values[1]) || values[1]<1.0 || values[1]>8.0 {
+            fail DslError{message:"bevel requires radius 0.05..30 and 1..8 segments"}
+        }
+        f.bevel=values[0]
+        f.steps=values[1].to_u64()
+    } else if cmd.kind=="translate" {
+        f.offset=local_point(parent,triple(values,0))
+        if length3(f.offset)>240.0 {fail DslError{message:"translation exceeds 240 cm"}}
+    } else if cmd.kind=="rotate" {
+        let a=values[0]
+        let q=if cmd.label=="x" {rx(a)} else if cmd.label=="y" {ry(a)} else {rz(a)}
+        f.rotation=compose(parent.rotation,q)
+    } else {
+        f.size*=values[0]
+        if !(f.size>=0.25 && f.size<=3.0) {fail DslError{message:"combined scale must be 0.25..3"}}
+    }
+    f
+}
+
+priv struct Expansion { layers:Vec<HairLayer>, patterns:Vec<Pattern>, fuel:u64, source:str, shapes:Vec<ShapeSpec> }
+
+priv fn append_shape(cmd:Instruction,args:Vec<f32>,frame:LocalFrame,paints:Vec<str>,mut run:Expansion) fails {DslError} {
+    if run.shapes.len()>=256 {fail DslError{message:"more than 256 shapes in component"}}
+    let paint=lookup_id(paints,cmd.label)
+    if paint==std.u64.MAX {fail DslError{message:"unknown material ${cmd.label}"}}
+    let short=cmd.kind=="crystal"
+    let kind=if short {"gem"} else {cmd.kind.clone()}
+    let values:Vec<f32>=if short {[0.0,0.0,0.0,args[0],args[1]]} else {args.clone()}
+    for x in values {
+        if !std.f32.is_finite(x) || std.f32.abs(x)>180.0 {fail DslError{message:"shape value outside -180..180"}}
+    }
+    if frame.bevel>0.0 && kind!="box" && kind!="extrude" {
+        fail DslError{message:"bevel applies to box and extrude"}
+    }
+    if kind=="extrude" || kind=="sweep" || (kind=="box" && frame.bevel>0.0) {
+        let m=if kind=="sweep" {path_tube(values,paint)?} else {extruded(kind,values,frame,paint)?}
+        push_generated(mut run,move m,frame,paint)?
+        return
+    }
+    let error=shape_error(kind,values)
+    if !error.is_empty() {fail DslError{message:error}}
+    if kind=="band" && frame.changed {fail DslError{message:"torso bands cannot use rigid transforms"}}
+    if !run.shapes.is_empty() && (run.shapes[0].kind=="band")!=(kind=="band") {
+        fail DslError{message:"keep fitted bands separate from rigid shapes"}
+    }
+    run.shapes.push(ShapeSpec{data:empty_mesh(),frame,kind:move kind,paint,values:move values})
+}
+
+priv fn expand_call(env:Program,id:u64,args:Vec<Formula>,caller:Vec<f32>,frame:LocalFrame,
+    paints:Vec<str>,mut run:Expansion,depth:u64) fails {DslError} {
+    if depth>24 {fail DslError{message:"component nesting exceeds 24"}}
+    spend(mut run.fuel)?
+    let part=env.parts[id]
+    let values=part.captured.clone()
+    for i in 0..args.len() {
+        let x=if args[i].ops.is_empty() {evaluate(part.defaults[i],values,env.funcs,mut run.fuel,0)?}
+            else {evaluate(args[i],caller,env.funcs,mut run.fuel,0)?}
+        values.push(x)
+    }
+    expand_block(env,part.code,0,part.code.len(),mut values,frame,paints,mut run,depth+1)?
+}
+
+// The loop counter is independent of the local variable exposed to the body.
+// Block exit discards declarations but keeps assignments to enclosing locals.
+priv fn expand_block(env:Program,code:Vec<Instruction>,start:u64,end:u64,mut values:Vec<f32>,
+    frame:LocalFrame,paints:Vec<str>,mut run:Expansion,depth:u64) fails {DslError} {
+    if depth>24 {fail DslError{message:"combined block and component depth exceeds 24"}}
+    let base=values.len()
+    let pc=start
+    while pc<end {
+        let cmd=code[pc]
+        pc+=1
+        run.source=cmd.source.clone()
+        spend(mut run.fuel)?
+        if cmd.kind=="pattern" {
+            if frame.changed {fail DslError{message:"patterns use body coordinates, not transforms"}}
+            expand_pattern(env,code,pc-1,values,paints,mut run)?
+            pc=cmd.jump
+            continue
+        }
+        if cmd.kind=="surface" {
+            if frame.bevel>0.0 {fail DslError{message:"surface cannot take a profile bevel"}}
+            let paint=lookup_id(paints,cmd.label)
+            let m=parametric_mesh(cmd,values,env.funcs,mut run.fuel,paint)?
+            push_generated(mut run,move m,frame,paint)?
+            continue
+        }
+        if cmd.kind=="emit" {
+            expand_call(env,cmd.id,cmd.args,values,frame,paints,mut run,depth)?
+            continue
+        }
+        let args:Vec<f32>=[]
+        for f in cmd.args {
+            let n=evaluate(f,values,env.funcs,mut run.fuel,0)?
+            args.push(n)
+        }
+        if hair_commands().contains(cmd.kind) {
+            if frame.changed {fail DslError{message:"hair uses head coordinates, use at and via to place locks"}}
+            if run.layers.len()>=64 {fail DslError{message:"at most 64 hair layers"}}
+            let layer=hair_layer(cmd,args,paints)?
+            run.layers.push(move layer)
+        } else if cmd.kind=="let" {values.push(args[0])}
+        else if cmd.kind=="set" {values[cmd.id]=args[0]}
+        else if cmd.kind=="repeat" {
+            let lo=args[0]
+            let hi=args[1]
+            if lo!=std.f32.floor(lo) || hi!=std.f32.floor(hi) || hi<lo || hi-lo>256.0 {
+                fail DslError{message:"repeat needs ascending integer bounds and at most 256 iterations"}
+            }
+            let n=values.len()
+            for j in 0..(hi-lo).to_u64() {
+                spend(mut run.fuel)?
+                values.push(lo+j.to_f32())
+                expand_block(env,code,pc,cmd.jump,mut values,frame,paints,mut run,depth+1)?
+                values.truncate(n)
+            }
+            pc=cmd.jump
+        } else if cmd.kind=="if" {
+            let begin=if args[0]!=0.0 {pc} else {cmd.id}
+            let stop=if args[0]!=0.0 {cmd.id} else {cmd.jump}
+            expand_block(env,code,begin,stop,mut values,frame,paints,mut run,depth+1)?
+            pc=cmd.jump
+        } else if solid_op(cmd.kind) {
+            let first=run.shapes.len()
+            let hair=run.layers.len()
+            let prior=run.patterns.len()
+            expand_block(env,code,pc,cmd.jump,mut values,frame,paints,mut run,depth+1)?
+            run.source=cmd.source.clone()
+            if hair!=run.layers.len() {fail DslError{message:"hair cannot use mirror or boolean blocks"}}
+            if run.patterns.len()!=prior {fail DslError{message:"patterns cannot be boolean operands"}}
+            resolve_solid(mut run,first,cmd,args[0],paints)?
+            pc=cmd.jump
+        } else if cmd.kind=="mirror" {
+            let first=run.shapes.len()
+            let hair=run.layers.len()
+            let prior=run.patterns.len()
+            expand_block(env,code,pc,cmd.jump,mut values,frame,paints,mut run,depth+1)?
+            run.source=cmd.source.clone()
+            if hair!=run.layers.len() {fail DslError{message:"hair cannot use mirror or boolean blocks"}}
+            if run.patterns.len()!=prior {fail DslError{message:"use sleeves or mirrored arcs for garments"}}
+            reflect_shapes(mut run,first,frame,cmd.label)?
+            pc=cmd.jump
+        } else if opens_block(cmd.kind) {
+            let next=transformed(frame,cmd,args)?
+            expand_block(env,code,pc,cmd.jump,mut values,next,paints,mut run,depth+1)?
+            pc=cmd.jump
+        } else {append_shape(cmd,args,frame,paints,mut run)?}
+    }
+    values.truncate(base)
+}
+
+priv fn instantiate(env:Program,id:u64,args:Vec<Formula>,paints:Vec<str>,mut fuel:u64) -> Part fails {DslError} {
+    let run=Expansion{layers:[],patterns:[],fuel,source:env.parts[id].name.clone(),shapes:[]}
+    expand_call(env,id,args,env.globals,local_frame(),paints,mut run,0) catch {
+        DslError{message} => {fail DslError{message:"${run.source} $message"}}
+    }
+    if !run.patterns.is_empty() && !run.shapes.is_empty() {fail DslError{message:"separate fitted patterns and shape components"}}
+    if !run.layers.is_empty() && (!run.patterns.is_empty() || !run.shapes.is_empty()) {fail DslError{message:"keep hair in a separate component"}}
+    if run.layers.is_empty() && run.shapes.is_empty() && run.patterns.is_empty() {fail DslError{message:"${env.parts[id].name} emitted no geometry"}}
+    fuel=run.fuel
+    Part{layers:move run.layers,patterns:move run.patterns,name:env.parts[id].name.clone(),shapes:move run.shapes}
+}

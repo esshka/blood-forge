@@ -1,0 +1,106 @@
+namespace forge
+
+// Screen-space projection matches the orthographic camera including its UI offset.
+priv fn project(e:Editor,p:Point) -> Pixel {
+    let q=sub(p,aim_at(e))
+    let scale=900.0/span(e)
+    let s=std.f32.sin(e.yaw)
+    let c=std.f32.cos(e.yaw)
+    let up=q.y*std.f32.cos(e.pitch)-(q.x*s+q.z*c)*std.f32.sin(e.pitch)
+    Pixel{x:495.0+(q.x*c-q.z*s)*scale,y:view_center(e)-up*scale}
+}
+
+priv fn visible_joint(e:Editor,a:Motion,i:u64) -> bool {
+    if i<6 { return i>0 }
+    let k=(i-6)%23
+    if k<4 || k>=19 {return true}
+    if e.zoom>0.53 && a.group!=3 {return false}
+    let side:u64=if i<29 {0} else {1}
+    side==a.side
+}
+
+priv fn pick_joint(e:Editor,mut a:Motion,rig:Vec<Bone>,x:i32,y:i32) -> bool {
+    let best:f32=121.0
+    let found:u64=0
+    for i in 1..rig.len() {
+        if !visible_joint(e,a,i) {continue}
+        let p=project(e,rig[i].pivot)
+        let dx=x.to_f32()-p.x
+        let dy=y.to_f32()-p.y
+        let distance=dx*dx+dy*dy
+        if distance<best {
+            best=distance
+            found=i
+        }
+    }
+    if found==0 {return false}
+    choose_bone(mut a,found)
+    a.playing=false
+    true
+}
+
+priv fn skeleton_overlay(e:Editor,a:Motion,rig:Vec<Bone>) needs { Ray } {
+    let links:[u64;4]=[6,29,25,48]
+    for id in links {
+        let parent=rig[id].parent
+        let p=project(e,rig[id].pivot)
+        let q=project(e,if parent==PELVIS {rig[parent].pivot} else {rig[parent].tip})
+        Ray.line(p.x.to_i32(),p.y.to_i32(),q.x.to_i32(),q.y.to_i32(),GRAPHITE)
+    }
+    for i in 1..rig.len() {
+        if !visible_joint(e,a,i) {continue}
+        let p=project(e,rig[i].pivot)
+        let q=project(e,rig[i].tip)
+        let c:u32=if a.selected==i {0xff4a95ff} else {ACCENT}
+        let x=p.x.to_i32()
+        let y=p.y.to_i32()
+        let xx=q.x.to_i32()
+        let yy=q.y.to_i32()
+        for j in 0..5 {
+            let d=j.to_i32()-2
+            let color=if j==0 || j==4 {GRAPHITE} else {c}
+            if std.f32.abs(q.x-p.x)>std.f32.abs(q.y-p.y) {
+                Ray.line(x,y+d,xx,yy+d,color)
+            } else { Ray.line(x+d,y,xx+d,yy,color) }
+        }
+    }
+    for i in 1..rig.len() {
+        if !visible_joint(e,a,i) {continue}
+        let p=project(e,rig[i].pivot)
+        let r:f32=if i==a.selected {8.0} else if i>=6 && (i-6)%23>=4 && (i-6)%23<19 {3.7} else {5.5}
+        Ray.dot(p.x.to_i32(),p.y.to_i32(),r+1.5,GRAPHITE)
+        Ray.dot(p.x.to_i32(),p.y.to_i32(),r,if i==a.selected {0xff4a95ff} else {BONE})
+    }
+}
+
+priv fn influence(w:Influence,rig:Vec<Bone>,selected:u64) -> f32 {
+    if w.joint==selected {return w.weight}
+    if rig[w.joint].parent==selected {return 1.0-w.weight}
+    0.0
+}
+
+priv fn weight_colors(mut shading:Finish,m:Mesh,rig:Vec<Bone>,selected:u64) {
+    let colors=Vec.with_capacity<Rgb>(m.points.len())
+    for w in m.weights {
+        let t=influence(w,rig,selected)
+        let c=if t<0.5 {blend3(xyz(57.0,67.0,98.0),xyz(55.0,219.0,184.0),2.0*t)}
+            else {blend3(xyz(55.0,219.0,184.0),xyz(255.0,112.0,65.0),2.0*t-1.0)}
+        colors.push(rgb(c.x.to_u8(),c.y.to_u8(),c.z.to_u8()))
+    }
+    let i:u64=0
+    for f in m.faces {
+        let light=0.79+0.19*std.f32.max(-0.6,0.8*f.normal.z+0.5*f.normal.y)
+        for v in [f.a,f.b,f.c] {
+            shading.lit[i]=shade(colors[v],light)
+            i+=1
+        }
+    }
+}
+
+priv fn tracking(mut e:Editor,a:Motion,rig:Vec<Bone>) {
+    let base=6+a.side*23
+    if e.focus==1 {e.target=rig[base+3].tip}
+    if e.focus==2 {e.target=rig[NECK].pivot}
+    if e.focus==3 {e.target=blend3(rig[26].pivot,rig[49].pivot,0.5)}
+    if e.focus==4 {e.target=blend3(rig[HEAD].pivot,rig[HEAD].tip,0.32)}
+}

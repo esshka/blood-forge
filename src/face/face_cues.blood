@@ -1,0 +1,106 @@
+namespace forge
+
+priv fn ensure_event(mut a:Motion,frame:u64,rig:Vec<Bone>) {
+    if frame>a.duration {a.duration=frame}
+    seek(mut a,frame.to_f32())
+    auto_key(mut a,rig)
+}
+
+// Build the face track independently, then split each curve at the union
+// of expression and FK key times. Body keys must not neutralize the face.
+priv fn score_face(mut a:Motion,plan:FacePlan,b:Body) {
+    if plan.cues.is_empty() && plan.blinks.is_empty() {return}
+    let track=blank_motion()
+    let rig=skeleton(b,angle_frame(a))
+    for cue in plan.cues {
+        let key=keyframe(cue.frame,neutral())
+        key.face=cue.values.clone()
+        for i in FACE_START..TRACK_COUNT {key.curves[i]=ease(cue.curve)}
+        put_key(mut track,move key)
+    }
+    for blink in plan.blinks {
+        let peak=blink.frame+blink.duration/2
+        let end=blink.frame+blink.duration
+        ensure_event(mut track,blink.frame,rig)
+        ensure_event(mut track,peak,rig)
+        ensure_event(mut track,end,rig)
+        for k in mut track.keys {
+            if k.frame<blink.frame || k.frame>end {continue}
+            let u=if k.frame<=peak {(k.frame-blink.frame).to_f32()/(peak-blink.frame).to_f32()}
+                else {(end-k.frame).to_f32()/(end-peak).to_f32()}
+            for i in 0..2 {
+                if blink.side!=0 && blink.side!=i+1 {continue}
+                k.face[i]+=u*(100.0-k.face[i])
+                if k.frame<end {k.curves[FACE_START+i]=ease(0)}
+            }
+        }
+    }
+    for k in a.keys {ensure_event(mut track,k.frame,rig)}
+    for k in track.keys {
+        if k.frame>a.duration {a.duration=k.frame}
+        seek(mut a,k.frame.to_f32())
+        let reference=skeleton(b,angle_frame(a))
+        auto_key(mut a,reference)
+        let j=a.active
+        a.keys[j].face=k.face.clone()
+        for i in FACE_START..TRACK_COUNT {a.keys[j].curves[i]=k.curves[i]}
+    }
+    select_key(mut a,0)
+}
+
+priv fn author_blends(args:Vec<str>,d:Design,mut a:Motion,rig:Vec<Bone>) -> str {
+    if !d.plan.face.enabled {return "--blend requires a Forge/3 face"}
+    let mix=zero_face()
+    let touched:Vec<str>=[]
+    let replace=false
+    for i in 0..args.len() {
+        if args[i]!="--blend" {continue}
+        if i+1>=args.len() {return "Expected --blend name=weight"}
+        let pair=args[i+1].split("=")
+        if pair.len()!=2 {return "Expected --blend name=weight"}
+        let name=pair[0]
+        if touched.contains(name) {return "Repeated --blend $name"}
+        touched.push(name.clone())
+        if !shape_names().contains(name) {replace=true}
+        let n=std.num.parse_f32(pair[1]) ?? 101.0
+        mix_weight(mut mix,name,n,d.plan.face) catch {DslError{message} => {return message}}
+    }
+    saturate_face(mut mix)
+    auto_key(mut a,rig)
+    let k=a.active
+    if replace {a.keys[k].face=move mix}
+    else {
+        for name in touched {
+            let i=lookup_id(shape_names(),name)
+            a.keys[k].face[i]=mix[i]
+        }
+    }
+    a.dirty=true
+    ""
+}
+
+priv fn face_report(plan:FacePlan,a:Motion,live:Performance) -> str {
+    let channels=Map.new<str,f32>()
+    let names=shape_names()
+    let values=if live.weights.is_empty() {face_frame(a)} else {live.weights.clone()}
+    for i in 0..FACE_COUNT {channels.insert(names[i].clone(),values[i])}
+    let out="\"facialRig\":{\"regions\":${std.json.encode(plan.traits)},\"colors\":${std.json.encode(plan.paints)},"
+    out.push("\"mixes\":${std.json.encode(plan.mixes)},\"weights\":${std.json.encode(channels)},")
+    out.push("\"blinkCount\":${plan.blinks.len()},\"cueCount\":${plan.cues.len()}},")
+    out
+}
+
+// Reapply the current recipe deliberately. Reloading a file by itself must
+// never discard expressions the user has keyed in Studio.
+priv fn apply_expression_cues(mut e:Editor,mut a:Motion,plan:FacePlan) {
+    if plan.cues.is_empty() && plan.blinks.is_empty() {
+        notify_editor(mut e,"The recipe has no facial cues")
+        return
+    }
+    checkpoint(mut e,a)
+    let at=cursor(a)
+    score_face(mut a,plan,measure(e.params))
+    seek(mut a,at)
+    reveal(mut e,a)
+    notify_editor(mut e,"Applied recipe expressions and blinks. Ctrl+Z to undo.")
+}

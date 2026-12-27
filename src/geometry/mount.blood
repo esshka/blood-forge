@@ -1,0 +1,113 @@
+namespace forge
+
+priv fn starter_motion(d:Design) -> Motion {
+    let left=d.options[BOW]>0 || uses_hand(d.plan,true)
+    let right=uses_hand(d.plan,false)
+    let a=ranger_motion(left)
+    if !d.plan.modular {return a}
+    for k in mut a.keys {
+        if !left {
+            k.angles[11]=1
+            k.angles[12]=0
+            k.angles[14]=if k.frame==45 {21} else {15}
+            k.angles[16]=0
+        }
+        if right {
+            k.angles[46]=13
+            k.angles[47]=24
+            k.angles[48]=0
+            k.angles[49]=if k.frame==45 {28} else {23}
+            k.angles[51]=17
+            grip(mut k.angles,1,100)
+        }
+    }
+    score_face(mut a,d.plan.face,measure(d.body))
+    if !d.plan.face.dialogue.voice.is_empty() {a.fps=d.plan.face.dialogue.voice_fps}
+    extend_dialogue(mut a,d.plan.face.dialogue)
+    a
+}
+
+priv fn build_shape(mut m:Mesh,s:ShapeSpec,tint:u64) {
+    let start=m.points.len()
+    let v=s.values
+    let paint=if tint==std.u64.MAX {s.paint} else {tint}
+    if s.kind=="generated" {
+        for p in s.data.points {m.points.push(local_point(s.frame,p))}
+        for f in s.data.faces {face(mut m,start+f.a,start+f.b,start+f.c,paint)}
+        return
+    }
+    let p=triple(v,0)
+    let roll=if v.len()==7 {v[6]*0.017453293} else {0.0}
+    if s.kind=="box" {pod(mut m,p,triple(v,3),roll,paint)}
+    else if s.kind=="oval" {oval(mut m,p,triple(v,3),roll,paint)}
+    else if s.kind=="gem" {crystal(mut m,p,v[3],v[4],paint)}
+    else if s.kind=="rod" {stem(mut m,p,triple(v,3),v[6],v[7],paint)}
+    else {
+        let rows:Vec<Section>=[]
+        for i in 0..(v.len()/5) {
+            let j=i*5
+            rows.push(sec(v[j],v[j+1],v[j+2],v[j+3],v[j+4]))
+        }
+        sweep(mut m,rows,16,1,paint)
+    }
+    if s.frame.changed {
+        for i in start..m.points.len() {m.points[i]=local_point(s.frame,m.points[i])}
+    }
+}
+
+@derive(Copy)
+priv struct Socket { joint:u64, origin:Point, local:Rotation, size:f32 }
+
+// Local +Y points up. Hand equipment uses the resting grip orientation even
+// when a clip is already playing at load time. All other axes are bind axes.
+priv fn socket_frame(name:str,b:Body,rig:Vec<Bone>) -> Socket {
+    let out=Socket{joint:HEAD,origin:xyz(0.0,b.chin,0.0),local:identity(),size:b.head}
+    if name=="hair" || name=="head" {return out}
+    out.size=1.0
+    if name=="back" || name=="chest" {
+        out.joint=CHEST
+        let r=fitted(trunk_rows(b),waist_y(b,0.77),0.65)
+        out.origin=xyz(0.0,r.y,r.z+if name=="back" {-r.d} else {r.d})
+    } else if name=="waist" {
+        out.joint=PELVIS
+        out.origin=xyz(0.0,waist_y(b,0.16),0.0)
+    } else {
+        let s:f32=if name.starts_with("left_") {1.0} else {-1.0}
+        let base=limb_start(s)
+        if name.ends_with("_hand") {
+            out.joint=base+3
+            out.origin=hand_world(b,s,xyz(-1.71,-6.68,0.06))
+            out.local=inverse(rig[out.joint].rotation)
+        } else {
+            out.joint=base+if name.ends_with("_shoulder") {1} else if name.ends_with("_wrist") {3}
+                else if name.ends_with("_knee") {20} else {21}
+            out.origin=times(rig[out.joint].rest,17000.0/b.height)
+        }
+    }
+    out
+}
+
+priv fn dress_items(mut m:Mesh,d:Design,b:Body,hair:bool) {
+    if d.plan.items.is_empty() {return}
+    let rig=skeleton(b,angle_frame(starter_motion(d)))
+    m.rigid_start=std.num.min(m.rigid_start,m.points.len())
+    let base_faces=m.faces.len()
+    for item in d.plan.items {
+        if item.socket=="torso" || (!hair && item.socket=="hair") {continue}
+        let socket=socket_frame(item.socket,b,rig)
+        let piece=empty_mesh()
+        for shape in d.plan.library[item.part].shapes {build_shape(mut piece,shape,item.tint)}
+        let r=item.turn
+        let rotation=compose(rz(r.z),compose(ry(r.y),rx(r.x)))
+        let ratios=skull_ratios(d.plan)
+        let head_mount=d.plan.face.enabled && (item.socket=="hair" || item.socket=="head")
+        if item.snap && surface_mount(mut m,piece,item,socket,rotation,base_faces) {continue}
+        for p in mut piece.points {
+            let offset=plus(item.at,rotate(rotation,times(p,item.scale)))
+            if head_mount {offset=fit_head_point(offset,ratios)}
+            p=rotate(socket.local,times(offset,socket.size))
+        }
+        attach(mut m,piece,socket.origin,1.0,0.0)
+        bind_to(mut m,socket.joint,1.0)
+    }
+}

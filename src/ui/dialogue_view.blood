@@ -1,0 +1,65 @@
+namespace forge
+
+// The speech strip follows the same visible frame range as the key ruler.
+// Click a narrow interval to audition the unambiguous center of the sound.
+priv fn speech_x(e:Editor,a:Motion,t:f32) -> i32 {
+    191+std.f32.round(747.0*(t-e.line.start)/view_frames(e,a)).to_i32()
+}
+
+priv fn speech_click(mut e:Editor,mut a:Motion,d:Dialogue,x:i32,y:i32) -> bool {
+    if !e.pose || !d.enabled || e.timer>0.0 || !in_box(x,y,180,565,770,70) {return false}
+    if in_box(x,y,190,570,151,28) {
+        e.dialogue= !e.dialogue
+        a.dirty=true
+    } else if !d.voice.is_empty() && in_box(x,y,349,570,128,28) {
+        e.muted= !e.muted
+    } else if y>=601 {
+        let f=e.line.start+std.num.clamp((x-191).to_f32()/747.0,0.0,1.0)*view_frames(e,a)
+        let t=f
+        if !d.cues.is_empty() {
+            let cue=d.cues[cue_index(d.cues,f)]
+            if f>=cue.start && f<cue.end && cue.mouth!=0 {
+                t=(cue.start+cue.end)*0.5-d.lips.lead
+            }
+        }
+        a.playing=false
+        seek(mut a,t)
+        reveal(mut e,a)
+    }
+    true
+}
+
+priv fn dialogue_lane(e:Editor,a:Motion,m:Mesh,regular:Typeface,bold:Typeface) needs {Ray,std.mem.Arena} fails {std.Malformed} {
+    if !m.morph.speech.enabled || e.timer>0.0 {return}
+    let d=m.morph.speech
+    let live=m.morph.live
+    Ray.bar(180,565,770,70,GRAPHITE)
+    tab(bold,if e.dialogue {"Dialogue   Q"} else {"Keyed only   Q"},190,570,151,28,e.dialogue)?
+    if d.voice.is_empty() {caption(regular,"No WAV",363,574,18.0,DIM)?}
+    else {tab(regular,if e.muted {"Muted    M"} else {"Voice    M"},349,570,128,28,!e.muted)?}
+    let symbol=if live.mouth.phone.is_empty() {"-"} else {live.mouth.phone.clone()}
+    caption(bold,"$symbol   /   ${live.mouth.label}",497,573,20.0,BONE)?
+    let status=if live.blink>0.05 {"Blink"} else if !d.focus.is_empty() {"Tracking"} else {"Face"}
+    caption(regular,status,652,574,18.0,DIM)?
+    let n=std.f32.round(live.mouth.amount*100.0).to_i32()
+    caption(bold,"Speech  $n%",801,574,18.0,AMBER)?
+    Ray.bar(191,603,747,25,0xff20160f)
+    let labels=visemes()
+    let end=e.line.start+view_frames(e,a)
+    let t=cursor(a)+d.lips.lead
+    for cue in d.cues {
+        if cue.start>end {break}
+        if cue.end<=e.line.start {continue}
+        let x=std.num.max(191,speech_x(e,a,cue.start))
+        let stop=std.num.min(938,speech_x(e,a,cue.end))
+        let active=e.dialogue && t>=cue.start && t<cue.end
+        let fill=if active {AMBER} else if cue.mouth==0 {RULE} else if cue.mouth>=10 {ACCENT} else {SKY}
+        if stop>x {Ray.bar(x,603,std.num.max(1,stop-x-1),25,fill)}
+        let label=if cue.phone.is_empty() {labels[cue.mouth].clone()} else {cue.phone.clone()}
+        if stop-x>label.len().to_i32()*9+5 {
+            caption(regular,label,x+3,607,15.0,if cue.mouth==0 && !active {BONE} else {GRAPHITE})?
+        }
+    }
+    let cursor_x=speech_x(e,a,cursor(a))
+    if cursor_x>=191 && cursor_x<=938 {Ray.bar(cursor_x,601,2,30,BONE)}
+}

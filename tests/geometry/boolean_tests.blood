@@ -1,0 +1,28 @@
+namespace forge
+
+test "boolean extraction has a welded oriented boundary and the expected solid volumes" {
+    let msg=""
+    for op in ["union","intersect","subtract"] {
+        let code="Forge/3\nname=Cut\npart test\n$op steel 16\nextrude gold 8 -4 -4 4 -4 4 4 -4 4\nextrude gold 8 0 -4 8 -4 8 4 0 4\nend\nend\nequip test back"
+        let .Some(d)=parse_design(code,mut msg) else {assert false
+            return}
+        let m=d.plan.library[0].shapes[0].data
+        let expected=if op=="union" {768.0} else {256.0}
+        assert closed_surface(m)
+        assert std.f32.abs(mesh_volume(m)-expected)<0.09*expected
+        for f in m.faces {assert f.paint==SILVER}
+    }
+}
+
+test "subtract drills a tunnel and refuses empty or open inputs" {
+    let msg=""
+    let code="Forge/3\nname=Ring\npart test\nsubtract gold 18\nextrude gold 4 -6 -6 6 -6 6 6 -6 6\nrod steel 0 0 -4 0 0 4 3 3\nend\nend\nequip test chest"
+    let .Some(d)=parse_design(code,mut msg) else {assert false
+        return}
+    let m=d.plan.library[0].shapes[0].data
+    assert closed_surface(m) && m.faces.len()==2*m.points.len()
+    assert parse_design(code.replace("rod steel 0 0 -4 0 0 4 3 3","surface cloth 4 4 open u v 0"),mut msg).is_none()
+    assert msg.contains("paired edges")
+    assert parse_design(code.replace("subtract gold","intersect gold").replace("0 0 -4 0 0 4","18 0 -4 18 0 4"),mut msg).is_none()
+    assert msg.contains("empty")
+}

@@ -1,0 +1,271 @@
+namespace forge
+
+// Whitespace separates shape arguments. A parenthesized expression stays intact,
+// including spaces and the commas of nested function calls.
+priv fn groups(s:str,separator:u8) -> Vec<str> fails {DslError} {
+    let out:Vec<str>=[]
+    let start:u64=0
+    let level:u64=0
+    for i in 0..s.len() {
+        let c=s.byte(i)
+        if c==40 {level+=1}
+        if c==41 {
+            if level==0 {fail DslError{message:"unexpected )"}}
+            level-=1
+        }
+        if level==0 && (c==separator || (separator==32 && c==9)) {
+            if i>start || separator!=32 {out.push(s[start..i].trim())}
+            start=i+1
+        }
+    }
+    if level!=0 {fail DslError{message:"missing )"}}
+    if start<s.len() || (separator!=32 && !s.is_empty()) {out.push(s[start..s.len()].trim())}
+    out
+}
+
+priv struct Signature { name:str, args:Vec<str> }
+priv fn signature(s:str) -> Signature fails {DslError} {
+    let open=s.find("(") ?? s.len()
+    let name=s[0..open].trim()
+    if !symbol_id(name) {fail DslError{message:"invalid name $name"}}
+    let args:Vec<str>=[]
+    if open<s.len() {
+        if !s.ends_with(")") {fail DslError{message:"expected $name(...)"}}
+        args=groups(s[open+1..s.len()-1].trim(),44)?
+    }
+    if args.len()>16 {fail DslError{message:"too many arguments to $name"}}
+    Signature{name:move name,args:move args}
+}
+
+priv fn assignment(s:str) -> (str,str) fails {DslError} {
+    let eq=s.find("=") ?? s.len()
+    if eq==s.len() {fail DslError{message:"expected name = expression"}}
+    let name=s[0..eq].trim()
+    if !numeric_id(name) {fail DslError{message:"invalid variable name $name"}}
+    (name,s[eq+1..s.len()].trim())
+}
+
+priv struct Component {
+    name:str, params:Vec<str>, defaults:Vec<Formula>, captured:Vec<f32>, code:Vec<Instruction>
+}
+priv struct Instruction {
+    options:Vec<str>, kind:str, label:str, args:Vec<Formula>, id:u64, jump:u64, source:str
+}
+priv struct Program {
+    names:Vec<str>, globals:Vec<f32>, funcs:Vec<ScalarFn>, parts:Vec<Component>,
+    controls:Vec<Dial>, params:Map<str,f32>, fuel:u64
+}
+priv fn program() -> Program {
+    Program{names:[],globals:[],funcs:[],parts:[],controls:[],params:Map.new(),fuel:200000}
+}
+
+priv fn define_function(s:str,source:str,mut env:Program) fails {DslError} {
+    let eq=s.find("=") ?? s.len()
+    if eq==s.len() {fail DslError{message:"expected fn name(args) = expression"}}
+    let sig=signature(s[0..eq].trim())?
+    if !numeric_id(sig.name) || math_arity(sig.name)!=0 || env.funcs.len()>=64 {
+        fail DslError{message:"invalid function name or function limit exceeded"}
+    }
+    for f in env.funcs {
+        if f.name==sig.name {fail DslError{message:"duplicate function ${sig.name}"}}
+    }
+    let names=env.names.clone()
+    for i in 0..sig.args.len() {
+        let arg=sig.args[i]
+        if !numeric_id(arg) || lookup_id(sig.args,arg)!=i {fail DslError{message:"bad or repeated argument $arg"}}
+        names.push(arg.clone())
+    }
+    let body=formula(s[eq+1..s.len()],names,env.funcs)?
+    env.funcs.push(ScalarFn{name:sig.name.clone(),arity:sig.args.len(),captured:env.globals.clone(),
+        body:move body,source:source.clone()})
+}
+
+priv fn component_id(parts:Vec<Component>,name:str) -> u64 fails {DslError} {
+    for i in 0..parts.len() {if parts[i].name==name {return i}}
+    fail DslError{message:"unknown or recursive part $name"}
+}
+
+// A blank formula selects the corresponding default in the declaration scope.
+priv fn bind_args(sig:Signature,part:Component,names:Vec<str>,funcs:Vec<ScalarFn>) -> Vec<Formula> fails {DslError} {
+    let size=part.params.len()
+    let args=Vec.filled<Formula>(size,Formula{ops:[]})
+    let named=false
+    for i in 0..sig.args.len() {
+        let arg=sig.args[i]
+        let id=i
+        let expr=arg.clone()
+        let eq=arg.find("=") ?? arg.len()
+        if eq<arg.len() && numeric_id(arg[0..eq].trim()) && !arg.contains("==") {
+            named=true
+            id=lookup_id(part.params,arg[0..eq].trim())
+            expr=arg[eq+1..arg.len()].trim()
+        } else if named {fail DslError{message:"positional argument follows a named argument"}}
+        if id>=size || !args[id].ops.is_empty() {fail DslError{message:"unknown or repeated argument $arg for ${sig.name}"}}
+        args[id]=formula(expr,names,funcs)?
+    }
+    for i in 0..size {
+        if args[i].ops.is_empty() && part.defaults[i].ops.is_empty() {
+            fail DslError{message:"${part.name} requires ${part.params[i]}"}
+        }
+    }
+    args
+}
+
+priv fn component_header(text:str,env:Program) -> Component fails {DslError} {
+    let sig=signature(text)?
+    for p in env.parts {if p.name==sig.name {fail DslError{message:"duplicate part ${p.name}"}}}
+    if env.parts.len()>=96 {fail DslError{message:"part limit exceeded"}}
+    let params:Vec<str>=[]
+    let defaults:Vec<Formula>=[]
+    let names=env.names.clone()
+    for spec in sig.args {
+        let eq=spec.find("=") ?? spec.len()
+        let name=spec[0..eq].trim()
+        if !numeric_id(name) || params.contains(name) {fail DslError{message:"bad or repeated parameter $name"}}
+        if eq==spec.len() {defaults.push(Formula{ops:[]})}
+        else {defaults.push(formula(spec[eq+1..spec.len()],names,env.funcs)?)}
+        params.push(name.clone())
+        names.push(name.clone())
+    }
+    Component{name:sig.name.clone(),params:move params,defaults:move defaults,captured:env.globals.clone(),code:[]}
+}
+
+priv fn instruction(row:str,source:str,mut names:Vec<str>,base:u64,local_start:u64,env:Program) -> Instruction fails {DslError} {
+    let words=groups(row,32)?
+    let kind=words[0]
+    let rest=row[kind.len()..row.len()].trim()
+    let ins=Instruction{options:[],kind:kind.clone(),label:"",id:0,jump:0,args:[],source:source.clone()}
+    if hair_commands().contains(kind) {
+        hair_line(words,names,env,mut ins)?
+    } else if kind=="pattern" || is_detail(kind) {
+        pattern_line(words,names,env,mut ins)?
+    } else if kind=="let" || kind=="set" {
+        let (key,expr)=assignment(rest)?
+        ins.args.push(formula(expr,names,env.funcs)?)
+        if kind=="let" {
+            if names.len()>=256 {fail DslError{message:"too many bindings"}}
+            for i in local_start..names.len() {
+                if names[i]==key {fail DslError{message:"duplicate local $key"}}
+            }
+            names.push(key.clone())
+        } else {
+            let id=names.len()
+            while id>base && names[id-1]!=key {id-=1}
+            if id<=base {fail DslError{message:"set requires a local variable $key"}}
+            ins.id=id-1
+        }
+    } else if kind=="if" || kind=="scale" {
+        ins.args.push(formula(rest,names,env.funcs)?)
+    } else if kind=="repeat" {
+        if words.len()<4 || words[2]!="in" || !numeric_id(words[1]) {fail DslError{message:"expected repeat i in start..end"}}
+        let start=rest[words[1].len()..rest.len()].trim()
+        let pair=start[2..start.len()].clone().split("..")
+        if pair.len()!=2 {fail DslError{message:"expected half-open range start..end"}}
+        for v in pair {ins.args.push(formula(v,names,env.funcs)?)}
+        ins.label=words[1].clone()
+    } else if solid_op(kind) {
+        if words.len()!=3 {fail DslError{message:"expected $kind material resolution"}}
+        ins.label=words[1].clone()
+        ins.args.push(formula(words[2],names,env.funcs)?)
+    } else if kind=="surface" {
+        if words.len()!=8 && words.len()!=9 {
+            fail DslError{message:"expected surface material nu nv mode x(u,v) y(u,v) z(u,v) [thickness]"}
+        }
+        let mode=lookup_id(["open","wrap_u","wrap_v","torus"],words[4])
+        if mode==std.u64.MAX {fail DslError{message:"expected open, wrap_u, wrap_v or torus"}}
+        ins.id=mode
+        ins.label=words[1].clone()
+        for i in 2..4 {ins.args.push(formula(words[i],names,env.funcs)?)}
+        let uv=names.clone()
+        uv.push("u")
+        uv.push("v")
+        for i in 5..8 {ins.args.push(formula(words[i],uv,env.funcs)?)}
+        if words.len()==9 {ins.args.push(formula(words[8],names,env.funcs)?)}
+    } else if kind=="mirror" {
+        if rest!="x" && rest!="y" && rest!="z" {fail DslError{message:"expected mirror x|y|z"}}
+        ins.label=rest.clone()
+    } else if kind=="bevel" {
+        if words.len()!=3 {fail DslError{message:"expected bevel radius segments"}}
+        ins.args.push(formula(words[1],names,env.funcs)?)
+        ins.args.push(formula(words[2],names,env.funcs)?)
+    } else if kind=="rotate" {
+        if words.len()<3 || (words[1]!="x" && words[1]!="y" && words[1]!="z") {
+            fail DslError{message:"expected rotate x|y|z degrees"}
+        }
+        ins.label=words[1].clone()
+        ins.args.push(formula(rest[1..rest.len()],names,env.funcs)?)
+    } else if kind=="emit" {
+        let sig=signature(rest)?
+        ins.id=component_id(env.parts,sig.name)?
+        ins.args=bind_args(sig,env.parts[ins.id],names,env.funcs)?
+    } else {
+        let first:u64=if kind=="translate" {1} else {2}
+        if first==2 {
+            if words.len()<3 {fail DslError{message:"expected shape and material"}}
+            ins.label=words[1].clone()
+        }
+        let n=words.len()-first
+        let valid=if kind=="oval" || kind=="box" {n==6 || n==7}
+            else if kind=="rod" {n==8} else if kind=="gem" {n==5}
+            else if kind=="loft" {n>=10 && n<=80 && n%5==0}
+            else if kind=="translate" || kind=="band" {n==3}
+            else if kind=="extrude" {n>=7 && n<=129 && n%2==1}
+            else if kind=="sweep" {n>=9 && n<=129 && n%4==1}
+            else if kind=="crystal" {n==2} else {false}
+        if !valid {fail DslError{message:"unknown instruction or wrong argument count for $kind"}}
+        for i in first..words.len() {ins.args.push(formula(words[i],names,env.funcs)?)}
+    }
+    ins
+}
+
+priv fn opens_block(kind:str) -> bool {
+    kind=="pattern" || solid_op(kind) || kind=="mirror" || kind=="bevel" || kind=="if" || kind=="repeat" || kind=="scale" || kind=="translate" || kind=="rotate"
+}
+
+// The compiler resolves matching end/else addresses once. Names are truncated
+// at every lexical boundary, so sibling blocks cannot see each other's locals.
+priv fn compile_block(rows:Vec<str>,file:str,mut pos:u64,mut names:Vec<str>,base:u64,env:Program,
+    mut code:Vec<Instruction>,depth:u64,allow_else:bool) -> bool fails {DslError} {
+    if depth>16 {fail DslError{message:"block depth exceeds 16"}}
+    let start=names.len()
+    let drafting= !code.is_empty() && code[code.len()-1].kind=="pattern"
+    while pos+1<rows.len() {
+        pos+=1
+        let row=rows[pos].trim()
+        if row.is_empty() || row.starts_with("#") {continue}
+        if row=="end" || (allow_else && row=="else") {
+            names.truncate(start)
+            return row=="else"
+        }
+        if code.len()>=512 {fail DslError{message:"component exceeds 512 statements"}}
+        let offset=code.len()
+        let cmd=instruction(row,"$file line ${pos+1}",mut names,base,start,env)?
+        if drafting!=is_detail(cmd.kind) {fail DslError{message:"pattern details belong directly inside a pattern block"}}
+        let block=opens_block(cmd.kind)
+        let branch=cmd.kind=="if"
+        let looped=cmd.kind=="repeat"
+        if looped {names.push(cmd.label.clone())}
+        code.push(move cmd)
+        if block {
+            let otherwise=compile_block(rows,file,mut pos,mut names,base,env,mut code,depth+1,branch)?
+            if looped {names.truncate(names.len()-1)}
+            if branch {code[offset].id=code.len()}
+            if otherwise {
+                let _=compile_block(rows,file,mut pos,mut names,base,env,mut code,depth+1,false)?
+            }
+            code[offset].jump=code.len()
+        }
+    }
+    fail DslError{message:"missing end"}
+}
+
+priv fn define_component(rows:Vec<str>,file:str,mut pos:u64,mut env:Program) fails {DslError} {
+    let row=rows[pos].trim()
+    let part=component_header(row[4..row.len()].trim(),env)?
+    let names=env.names.clone()
+    for param in part.params {names.push(param.clone())}
+    let base=names.len()
+    let _=compile_block(rows,file,mut pos,mut names,base,env,mut part.code,0,false)?
+    if part.code.is_empty() {fail DslError{message:"empty component ${part.name}"}}
+    env.parts.push(move part)
+}

@@ -1,0 +1,147 @@
+namespace forge
+
+// Parent-first FK. Rest pivots are in model metres. Each local rotation is
+// expressed in the rest frame, so bind rotations are exactly the identity.
+@derive(Copy)
+priv struct Rotation { x:f32, y:f32, z:f32, w:f32 }
+
+@derive(Copy)
+priv struct Bone {
+    parent:u64, rest:Point, pivot:Point, tip:Point, rotation:Rotation
+}
+
+priv const PELVIS:u64=1
+priv const LUMBAR:u64=2
+priv const CHEST:u64=3
+priv const NECK:u64=4
+priv const HEAD:u64=5
+priv const BONE_COUNT:u64=52
+priv const CHANNELS:u64=80
+
+priv fn limb_start(s:f32) -> u64 { if s>0.0 {6} else {29} }
+priv fn bank(s:f32) -> u64 { if s>0.0 {10} else {45} }
+
+priv fn plus(a:Point,b:Point) -> Point {xyz(a.x+b.x,a.y+b.y,a.z+b.z)}
+priv fn times(a:Point,k:f32) -> Point {xyz(a.x*k,a.y*k,a.z*k)}
+priv fn cross(a:Point,b:Point) -> Point {xyz(a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x)}
+priv fn identity() -> Rotation { Rotation{x:0.0,y:0.0,z:0.0,w:1.0} }
+
+priv fn turn(axis:Point,degrees:f32) -> Rotation {
+    let t=degrees*0.00872664626
+    let v=times(unit(axis),std.f32.sin(t))
+    Rotation{x:v.x,y:v.y,z:v.z,w:std.f32.cos(t)}
+}
+priv fn rx(a:f32) -> Rotation {turn(xyz(1.0,0.0,0.0),a)}
+priv fn ry(a:f32) -> Rotation {turn(xyz(0.0,1.0,0.0),a)}
+priv fn rz(a:f32) -> Rotation {turn(xyz(0.0,0.0,1.0),a)}
+
+priv fn compose(a:Rotation,b:Rotation) -> Rotation {
+    Rotation{
+        x:a.w*b.x+a.x*b.w+a.y*b.z-a.z*b.y,
+        y:a.w*b.y+a.y*b.w+a.z*b.x-a.x*b.z,
+        z:a.w*b.z+a.z*b.w+a.x*b.y-a.y*b.x,
+        w:a.w*b.w-a.x*b.x-a.y*b.y-a.z*b.z
+    }
+}
+
+priv fn rotate(q:Rotation,p:Point) -> Point {
+    let axis=xyz(q.x,q.y,q.z)
+    let t=times(cross(axis,p),2.0)
+    plus(p,plus(times(t,q.w),cross(axis,t)))
+}
+
+priv fn move_point(b:Bone,p:Point) -> Point {
+    plus(b.pivot,rotate(b.rotation,sub(p,b.rest)))
+}
+
+priv fn bone(mut rig:Vec<Bone>,parent:u64,p:Point,end:Point,q:Rotation,scale:f32) {
+    let ref=rig[parent]
+    let rest=times(p,scale)
+    let pivot=move_point(ref,rest)
+    let rotation=compose(ref.rotation,q)
+    let tip=plus(pivot,rotate(rotation,times(sub(end,p),scale)))
+    rig.push(Bone{parent,rest,pivot,tip,rotation})
+}
+
+// Shared by the glove generator and the skeleton. Positive X is the character's left.
+priv fn hand_world(b:Body,s:f32,p:Point) -> Point {
+    let roll=0.42*std.f32.min(1.0,-p.y/5.5)
+    let x=p.x*std.f32.cos(roll)-p.z*std.f32.sin(roll)
+    let y=p.y-46.6*b.arms
+    let z=p.x*std.f32.sin(roll)+p.z*std.f32.cos(roll)+1.4*b.arms-0.14*p.y
+    plus(arm_pivot(b,s),xyz(s*(x*std.f32.cos(b.angle)-y*std.f32.sin(b.angle)),
+        x*std.f32.sin(b.angle)+y*std.f32.cos(b.angle),z))
+}
+
+priv fn digit_joints(f:Digit) -> Vec<Point> {
+    let p=xyz(0.0,-f.base,f.z)
+    let q=step_digit(p,f.mcp*0.017453293,f.proximal,f.spread)
+    let r=step_digit(q,(f.mcp+f.pip)*0.017453293,f.middle,f.spread*0.4)
+    [p,q,r,step_digit(r,(f.mcp+f.pip+f.dip)*0.017453293,f.distal,0.0)]
+}
+
+priv fn hand_rig(mut rig:Vec<Bone>,b:Body,s:f32,v:Vec<f32>) {
+    let root=limb_start(s)+3
+    let k=bank(s)
+    let fingers=digits()
+    let axis=rz(s*b.angle*57.29578)
+    let hinge=rotate(axis,xyz(0.40776,0.0,-s*0.91309))
+    let fan=rotate(axis,xyz(-0.91309,0.0,-s*0.40776))
+    for f in 0..5 {
+        let joints:Vec<Point>=if f==4 {
+            [xyz(-0.62,-1.71,1.51),xyz(-1.97,-4.40,2.88),xyz(-2.68,-6.43,3.39),xyz(-2.99,-8.39,3.15)]
+        } else {digit_joints(fingers[f])}
+        for j in 0..3 {
+            let channel=k+15+3*f+j
+            let flex=if f==4 { rotate(axis,xyz(0.91,0.0,-0.42*s)) } else { hinge }
+            let local=turn(flex,v[channel])
+            if j==0 { local=compose(turn(fan,v[k+30+f]),local) }
+            let parent=if j==0 {root} else {rig.len()-1}
+            bone(mut rig,parent,hand_world(b,s,joints[j]),hand_world(b,s,joints[j+1]),local,b.height/17000.0)
+        }
+    }
+}
+
+priv fn skeleton(b:Body,v:Vec<f32>) -> Vec<Bone> {
+    assert v.len()==CHANNELS
+    let zero=xyz(0.0,0.0,0.0)
+    let scale=b.height/17000.0
+    let rig:Vec<Bone>=[Bone{parent:0,rest:zero,pivot:zero,tip:zero,rotation:ry(v[0])}]
+    let hips=xyz(0.0,b.hip_y,0.0)
+    let waist=xyz(0.0,waist_y(b,0.31),1.1)
+    let chest=xyz(0.0,waist_y(b,0.62),0.0)
+    let neck=xyz(0.0,b.shoulder_y+3.0,-0.5)
+    let skull=xyz(0.0,b.chin+2.0,0.0)
+    bone(mut rig,0,hips,waist,compose(rx(v[1]),rz(v[2])),scale)
+    bone(mut rig,PELVIS,waist,chest,compose(rx(v[3]*0.56),rz(v[5]*0.55)),scale)
+    bone(mut rig,LUMBAR,chest,neck,compose(ry(v[4]),compose(rx(v[3]*0.44),rz(v[5]*0.45))),scale)
+    bone(mut rig,CHEST,neck,skull,rx(v[6]),scale)
+    bone(mut rig,NECK,skull,xyz(0.0,167.0,0.0),compose(ry(v[8]),compose(rx(v[7]),rz(v[9]))),scale)
+    for i in 0..2 {
+        let s:f32=if i==0 {1.0} else {-1.0}
+        let k=bank(s)
+        let base=limb_start(s)
+        let shoulder_pos=arm_pivot(b,s)
+        let arm_axis=rz(s*b.angle*57.29578)
+        let elbow=plus(shoulder_pos,rotate(arm_axis,xyz(0.0,-24.2*b.arms,-2.42*b.arms)))
+        let wrist=hand_world(b,s,zero)
+        let down=rotate(arm_axis,xyz(0.0,-1.0,0.0))
+        let bend=rotate(arm_axis,xyz(-1.0,0.0,0.0))
+        bone(mut rig,CHEST,xyz(2.7*s,b.shoulder_y,0.0),shoulder_pos,rz(s*v[k]),scale)
+        let armrot=compose(rz(s*v[k+2]),compose(turn(bend,v[k+1]),turn(down,s*v[k+3])))
+        bone(mut rig,base,shoulder_pos,elbow,armrot,scale)
+        bone(mut rig,base+1,elbow,wrist,compose(turn(bend,v[k+4]),turn(down,s*v[k+5])),scale)
+        bone(mut rig,base+2,wrist,hand_world(b,s,xyz(0.0,-6.4,0.0)),compose(rz(-s*v[k+6]),turn(bend,v[k+7])),scale)
+        hand_rig(mut rig,b,s,v)
+        let hip=xyz(8.15*s*b.hips,b.hip_y-1.3,0.54)
+        let knee=xyz(0.95*s*(7.58+3.2*(b.hips-1.0)),10.0+41.8*(b.hip_y-10.0)/81.0,1.13)
+        let foot_x=s*(6.65+2.5*(b.hips-1.0))
+        let ankle=xyz(foot_x,11.7,-2.55)
+        let toe=xyz(foot_x,3.42,8.1)
+        bone(mut rig,PELVIS,hip,knee,compose(rz(s*v[k+9]),compose(rx(-v[k+8]),ry(s*v[k+10]))),scale)
+        bone(mut rig,base+19,knee,ankle,rx(v[k+11]),scale)
+        bone(mut rig,base+20,ankle,toe,compose(rx(-v[k+12]),rz(s*v[k+13])),scale)
+        bone(mut rig,base+21,toe,xyz(foot_x,2.3,15.0),rx(-v[k+14]),scale)
+    }
+    rig
+}

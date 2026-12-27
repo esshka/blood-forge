@@ -1,0 +1,131 @@
+namespace forge
+
+// Two 6 x 12 cell windows on the 32-sample chest. Interior slots are never referenced.
+// The rim itself supplies the proximal sleeve vertices, including those at the axilla.
+priv fn chest_ring(mut m:Mesh, row:Section, level:u64) -> Vec<u64> {
+    let ids:Vec<u64>=[]
+    for i in 0..32 {
+        let u=if i>16 {32-i} else {i}
+        if level>32 && level<44 && u>5 && u<11 {
+            ids.push(std.u64.MAX)
+            continue
+        }
+        let a:f32=6.2831853*i.to_f32()/32.0
+        let x=std.f32.sin(a)*row.w
+        let y=row.y
+        let z=std.f32.cos(a)*row.d
+        if level>=32 && level<=44 && u>=5 && u<=11 {
+            // Round the four corners of the opening and soften the clavicle slope.
+            let q=(u.to_f32()-8.0)/3.0
+            let v=(level.to_f32()-38.0)/6.0
+            y-=0.82*q*q*v
+            z*=1.025-0.10*v*v
+        }
+        ids.push(m.points.len())
+        m.points.push(xyz(x,y,row.z+z))
+    }
+    ids
+}
+
+priv fn socket(grid:Vec<u64>,side:f32) -> Vec<u64> {
+    let ids:Vec<u64>=[]
+    for i in 0..36 {
+        let t=if side>0.0 {(i+6)%36} else {(42-i)%36}
+        let row=if t<12 {t} else if t<18 {12} else if t<30 {30-t} else {0}
+        let col=if t<12 {5} else if t<18 {5+t-12} else if t<30 {11} else {11-(t-30)}
+        ids.push(grid[row*32+if side>0.0 {col} else {32-col}])
+    }
+    ids
+}
+
+priv fn blend3(a:Point,b:Point,t:f32) -> Point {
+    xyz(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t,a.z+(b.z-a.z)*t)
+}
+
+priv fn arc(a:Point,b:Point,c:Point,d:Point,t:f32) -> Point {
+    let ab=blend3(a,b,t)
+    let bc=blend3(b,c,t)
+    let cd=blend3(c,d,t)
+    blend3(blend3(ab,bc,t),blend3(bc,cd,t),t)
+}
+
+priv fn shoulder(mut m:Mesh,b:Body,s:f32,rim:Vec<u64>,upper:Vec<u64>,pivot:Point) {
+    let prev=upper.clone()
+    let lift=std.f32.sin(b.angle)
+    let up=std.f32.cos(b.angle)
+    for j in 1..=10 {
+        let row:Vec<u64>=[]
+        for i in 0..36 {
+            let a:f32=6.2831853*i.to_f32()/36.0
+            let outside=s*std.f32.sin(a)
+            let deltoid=std.f32.max(0.0,outside)
+            let inside=std.f32.max(0.0,-outside)
+            let arm_point=m.points[upper[i]]
+            let socket_point=m.points[rim[i]]
+            // Tangent at the humerus follows its axis; at the collar it points laterally.
+            let span=(2.4+3.35*deltoid-1.2*inside)*b.arms
+            let elbow_end=xyz(arm_point.x+s*(0.81*deltoid-lift*span),
+                arm_point.y+up*span,arm_point.z+0.65*std.f32.cos(a))
+            let reach=3.47+3.34*deltoid+lift*1.26-2.9*inside
+            let collar_end=xyz(socket_point.x+s*reach,
+                socket_point.y+(0.67-0.81*lift)*deltoid-0.68*inside,
+                pivot.z+std.f32.cos(a)*(4.95*b.sleeves))
+            let p=arc(arm_point,elbow_end,collar_end,socket_point,j.to_f32()/11.0)
+            row.push(m.points.len())
+            m.points.push(p)
+        }
+        connect(mut m,prev,row,if j<=2 {INK} else {SKIN})
+        if j<8 { bind_to(mut m,limb_start(s)+1,1.0-ramp(j.to_f32(),1.0,8.0)) }
+        else { bind_to(mut m,limb_start(s),1.0-ramp(j.to_f32(),8.0,11.0)) }
+        prev=move row
+    }
+    connect(mut m,prev,rim,SKIN)
+}
+
+priv fn arm_pivot(b:Body,s:f32) -> Point {
+    let clearance=15.6*b.hips+3.65*b.sleeves-(b.shoulder_y-b.hip_y)*std.f32.sin(b.angle)/std.f32.cos(b.angle)
+    xyz(s*std.f32.max(b.shoulder_x,clearance),b.shoulder_y-0.99,-0.79)
+}
+
+priv fn arm_sections(s:f32) -> Vec<Section> {
+    let sections:Vec<Section>=[
+        sec(0.0,-46.6,1.4,1.74,2.05),sec(0.0,-43.9,0.93,1.91,2.06),
+        sec(0.0,-40.1,0.22,2.11,2.19),sec(0.04*s,-35.9,-0.57,2.56,2.63),
+        sec(0.12*s,-31.6,-1.38,2.91,3.03),sec(0.13*s,-28.2,-1.8,2.97,3.08),
+        sec(0.08*s,-25.8,-2.16,2.77,2.83),sec(0.0,-24.2,-2.42,2.76,2.96),
+        sec(-0.09*s,-22.5,-2.0,2.72,2.83),sec(-0.16*s,-19.8,-1.56,2.91,3.08),
+        sec(-0.09*s,-16.0,-1.02,3.09,3.38),sec(0.0,-12.5,-0.65,3.22,3.47),
+        sec(0.0,-9.0,-0.37,3.55,3.88)
+    ]
+    sections
+}
+
+priv fn arm(mut m:Mesh,b:Body,s:f32,grid:Vec<u64>) {
+    let l=b.arms
+    let r=b.sleeves
+    let lift=std.f32.sin(b.angle)
+    let up=std.f32.cos(b.angle)
+    let pivot=arm_pivot(b,s)
+    let sections=arm_sections(s)
+    let prev:Vec<u64>=[]
+    for j in 0..=36 {
+        let row=if j==36 {sections[12]} else {sample(sections,j/3,(j%3).to_f32()/3.0)}
+        let ids:Vec<u64>=[]
+        for i in 0..36 {
+            let a:f32=6.2831853*i.to_f32()/36.0
+            let x=row.x+r*row.w*std.f32.sin(a)
+            let y=row.y*l
+            let z=row.z*l+r*row.d*std.f32.cos(a)
+            ids.push(m.points.len())
+            m.points.push(xyz(pivot.x+x*up-s*y*lift,pivot.y+x*s*lift+y*up,pivot.z+z))
+        }
+        let paint=if j<4 {INK} else if j<6 {BLUE} else if j<=15 {PEARL}
+            else if j>=35 {BLUE} else {NAVY}
+        let distance= -row.y
+        if distance>38.0 {bind_to(mut m,limb_start(s)+3,ramp(distance,42.6,49.5))}
+        else {bind_to(mut m,limb_start(s)+2,ramp(distance,19.0,29.4))}
+        if j==0 {glove(mut m,b,s,ids)} else {connect(mut m,prev,ids,paint)}
+        prev=move ids
+    }
+    shoulder(mut m,b,s,socket(grid,s),prev,pivot)
+}

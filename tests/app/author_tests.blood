@@ -1,0 +1,26 @@
+namespace forge
+
+test "named pose edits use one interpolated key and failed edits leave the clip intact" {
+    let a=ranger_motion(true)
+    seek(mut a,22.0)
+    let rig=skeleton(measure(defaults()),angle_frame(a))
+    let names=joint_names()
+    assert names.len()==CHANNELS && names[49]=="right_elbow_bend" && names[44]=="left_thumb_spread"
+    for i in 0..CHANNELS {
+        for j in 0..i {assert names[i]!=names[j]}
+    }
+    assert author_pose(["--joint","head_turn=-22","--joint","right_elbow_bend=64"],mut a,rig)==""
+    assert a.keys.len()==4 && a.keys[1].angles[49]==64 && a.keys[1].angles[8]== -22
+    let saved=pack_motion(a)
+    assert !author_pose(["--joint","head_turn=61","--joint","heading=999"],mut a,rig).is_empty()
+    assert !author_pose(["--joint","missing=0"],mut a,rig).is_empty()
+    assert !author_pose(["--joint","heading=11","--joint","heading=22"],mut a,rig).is_empty()
+    assert saved==pack_motion(a)
+}
+
+test "batch requests reject typos and conflicting outputs" {
+    assert !check_flags(["--character","Scout.forge","--chek"]).is_empty()
+    assert !check_flags(["--check","--snapshot"]).is_empty()
+    assert !check_flags(["--preview","--sheet"]).is_empty()
+    assert check_flags(["--character","Scout.forge","--frame","14","--joint","head_pitch=7","--export"]).is_empty()
+}

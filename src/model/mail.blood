@@ -1,0 +1,70 @@
+namespace forge
+
+// Fit the weave to the interpolated body surface, including nonuniform row spacing.
+priv fn fitted(rows:Vec<Section>,y:f32,offset:f32) -> Section {
+    let j:u64=0
+    while j+2<rows.len() && rows[j+1].y<y {j+=1}
+    let lo:f32=0.0
+    let hi:f32=1.0
+    for _ in 0..10 {
+        let t=(lo+hi)*0.5
+        if sample(rows,j,t).y<y {lo=t} else {hi=t}
+    }
+    let r=sample(rows,j,(lo+hi)*0.5)
+    sec(0.0,y,r.z,r.w+offset,r.d+offset)
+}
+
+priv fn on_band(r:Section,a:f32) -> Point {
+    xyz(r.w*std.f32.sin(a),r.y,r.z+r.d*std.f32.cos(a))
+}
+
+// Ten segments and a diamond wire profile. The alternating cant gives each
+// row a bright upper rim and a darker return against the padded undershirt.
+priv fn mail_link(mut m:Mesh,center:Point,u:Point,v:Point,r:f32) {
+    m.mail_links+=1
+    let n=unit(cross(u,v))
+    let start=m.points.len()
+    for i in 0..10 {
+        let a=i.to_f32()*0.62831853
+        let radial=plus(times(u,std.f32.cos(a)),times(v,std.f32.sin(a)))
+        let p=plus(center,times(radial,r))
+        m.points.push(plus(p,times(radial,r*0.245)))
+        m.points.push(plus(p,times(n,r*0.21)))
+        m.points.push(sub(p,times(radial,r*0.245)))
+        m.points.push(sub(p,times(n,r*0.21)))
+    }
+    for i in 0..10 {
+        let a=start+i*4
+        let b=start+((i+1)%10)*4
+        for j in 0..4 {
+            let k=(j+1)%4
+            let color=if (i<5 && j==0) || (i>=5 && j==1) {SILVER} else {LINK}
+            face(mut m,a+j,b+j,b+k,color)
+            face(mut m,a+j,b+k,a+k,color)
+        }
+    }
+}
+
+priv fn chain_mail(mut m:Mesh,b:Body,mode:u64) {
+    let rows=trunk_rows(b)
+    let r:f32=if mode==1 {1.04} else {0.77}
+    let bottom=waist_y(b,0.199)
+    let top=waist_y(b,0.966)
+    let count=((top-bottom)/(1.43*r)).to_u64()
+    for j in 0..=count {
+        let y=bottom+(top-bottom)*j.to_f32()/count.to_f32()
+        let row=fitted(rows,y,0.70)
+        let upper=fitted(rows,y+0.45,0.70)
+        let lower=fitted(rows,y-0.45,0.70)
+        let n=(3.141593*(row.w+row.d)/(2.09*r)).to_u64()
+        let odd=(j%2).to_f32()
+        for i in 0..n {
+            let a=(i.to_f32()+0.5*odd)*6.2831853/n.to_f32()
+            let u=unit(xyz(row.w*std.f32.cos(a),0.0,-row.d*std.f32.sin(a)))
+            let slope=unit(reject_axis(sub(on_band(upper,a),on_band(lower,a)),u))
+            let v=unit(plus(slope,times(cross(u,slope),0.47-0.94*odd)))
+            mail_link(mut m,on_band(row,a),u,v,r)
+        }
+    }
+    bind_trunk(mut m,b)
+}

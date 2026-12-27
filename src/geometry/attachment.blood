@@ -1,0 +1,105 @@
+namespace forge
+
+// A surface mount stores barycentric coordinates and an interval of rigid
+// vertices. The same anchor is evaluated after FK, IK and corrective shapes.
+@derive(Copy)
+priv struct Binding { face_id:u64, bary:Point, first:u64, end:u64 }
+
+priv fn closest_weights(p:Point,a:Point,b:Point,c:Point) -> Point {
+    let ab=sub(b,a)
+    let ac=sub(c,a)
+    let ap=sub(p,a)
+    let d1=dot3(ab,ap)
+    let d2=dot3(ac,ap)
+    if d1<=0.0 && d2<=0.0 {return xyz(1.0,0.0,0.0)}
+    let bp=sub(p,b)
+    let d3=dot3(ab,bp)
+    let d4=dot3(ac,bp)
+    if d3>=0.0 && d4<=d3 {return xyz(0.0,1.0,0.0)}
+    let vc=d1*d4-d3*d2
+    if vc<=0.0 && d1>=0.0 && d3<=0.0 {
+        let t=d1/(d1-d3)
+        return xyz(1.0-t,t,0.0)
+    }
+    let cp=sub(p,c)
+    let d5=dot3(ab,cp)
+    let d6=dot3(ac,cp)
+    if d6>=0.0 && d5<=d6 {return xyz(0.0,0.0,1.0)}
+    let vb=d5*d2-d1*d6
+    if vb<=0.0 && d2>=0.0 && d6<=0.0 {
+        let t=d2/(d2-d6)
+        return xyz(1.0-t,0.0,t)
+    }
+    let va=d3*d6-d5*d4
+    if va<=0.0 && d4>=d3 && d5>=d6 {
+        let t=(d4-d3)/((d4-d3)+(d5-d6))
+        return xyz(0.0,1.0-t,t)
+    }
+    times(xyz(va,vb,vc),1.0/std.f32.max(va+vb+vc,1.0e-20))
+}
+priv fn anchor_point(v:Vec<Point>,f:Face,w:Point) -> Point {
+    plus(plus(times(v[f.a],w.x),times(v[f.b],w.y)),times(v[f.c],w.z))
+}
+priv fn mount_region(target:u64,joint:u64) -> bool {
+    if target==CHEST || target==PELVIS {return joint>=PELVIS && joint<=NECK}
+    if target==HEAD {return joint==HEAD}
+    if target==9 || target==32 {return joint>=target-1 && joint<=target+15}
+    if target==27 || target==50 {return joint==target || joint==target+1}
+    joint==target || joint+1==target
+}
+
+priv fn nearest_binding(m:Mesh,socket:Socket,probe:Point,count:u64) -> Option<Binding> {
+    let distance:f32=1.0e12
+    let anchor=Binding{face_id:0,bary:xyz(0.0,0.0,0.0),first:m.points.len(),end:0}
+    for i in 0..count {
+        let f=m.faces[i]
+        if f.a>=m.rigid_start || !mount_region(socket.joint,m.weights[f.a].joint) {continue}
+        let w=closest_weights(probe,m.points[f.a],m.points[f.b],m.points[f.c])
+        let diff=sub(anchor_point(m.points,f,w),probe)
+        let d=dot3(diff,diff)
+        if d<distance {
+            distance=d
+            anchor.face_id=i
+            anchor.bary=w
+        }
+    }
+    if distance==1.0e12 {return .None}
+    .Some(anchor)
+}
+
+priv fn surface_mount(mut m:Mesh,piece:Mesh,item:Mount,socket:Socket,turn:Rotation,base_faces:u64) -> bool {
+    let probe=plus(socket.origin,rotate(socket.local,times(item.at,socket.size)))
+    let .Some(binding)=nearest_binding(m,socket,probe,base_faces) else {return false}
+    let f=m.faces[binding.face_id]
+    let anchor=anchor_point(m.points,f,binding.bary)
+    let normal=unit(cross(sub(m.points[f.b],m.points[f.a]),sub(m.points[f.c],m.points[f.a])))
+    let q=compose(swing(xyz(0.0,0.0,1.0),normal),turn)
+    let origin=plus(anchor,times(normal,item.gap*socket.size))
+    let part=piece.clone()
+    for p in mut part.points {p=rotate(q,times(p,item.scale*socket.size))}
+    attach(mut m,part,origin,1.0,0.0)
+    binding.end=m.points.len()
+    m.bindings.push(binding)
+    bind_to(mut m,socket.joint,1.0)
+    true
+}
+
+priv fn follow_surfaces(mut m:Mesh,rest:Vec<Point>) {
+    for b in m.bindings {
+        let f=m.faces[b.face_id]
+        let center=anchor_point(rest,f,b.bary)
+        let target=anchor_point(m.points,f,b.bary)
+        let x=unit(sub(rest[f.b],rest[f.a]))
+        let z=unit(cross(x,sub(rest[f.c],rest[f.a])))
+        let y=cross(z,x)
+        let u=unit(sub(m.points[f.b],m.points[f.a]))
+        let w=unit(cross(u,sub(m.points[f.c],m.points[f.a])))
+        if dot3(w,w)<0.9 {continue}
+        let v=cross(w,u)
+        for i in b.first..b.end {
+            let local=sub(rest[i],center)
+            let offset=plus(plus(times(u,dot3(x,local)),times(v,dot3(y,local))),times(w,dot3(z,local)))
+            m.points[i]=plus(target,offset)
+        }
+    }
+}

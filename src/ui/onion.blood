@@ -1,0 +1,76 @@
+namespace forge
+
+// Each pose has an independent depth buffer. Composite the finished image once,
+// rather than alpha-blending every overlapping triangle of a character.
+priv struct Ghost {
+    target:Target, frame:f32, yaw:f32, pitch:f32, span:f32, focus:Point
+}
+
+priv fn new_ghost() -> Ghost needs {Ray} {
+    Ghost{target:Ray.target(1360,900),frame: -1.0,yaw:0.0,pitch:0.0,span:0.0,focus:xyz(0.0,0.0,0.0)}
+}
+
+priv fn ghost_frame(e:Editor,a:Motion,after:bool) -> f32 {
+    if !e.pose || !e.line.onion {return -1.0}
+    let f=cursor(a)
+    if e.line.step>0 {
+        let steps:[f32;5]=[0.0,1.0,3.0,6.0,12.0]
+        let t=f+steps[e.line.step]*if after {1.0} else {-1.0}
+        if t<0.0 || t>a.duration.to_f32() {return -1.0}
+        return t
+    }
+    let i=preceding(a,f)
+    if after {
+        if a.keys[i].frame.to_f32()>f {return a.keys[i].frame.to_f32()}
+        if i+1==a.keys.len() {return -1.0}
+        return a.keys[i+1].frame.to_f32()
+    }
+    if a.keys[i].frame.to_f32()<f {return a.keys[i].frame.to_f32()}
+    if i==0 {return -1.0}
+    a.keys[i-1].frame.to_f32()
+}
+
+priv fn ghost_pose(mut sim:Simulation,mut ghost:Ghost,e:Editor,mut a:Motion,m:Mesh,rest:Vec<Point>,after:bool,force:bool) needs {Ray} {
+    let frame=ghost_frame(e,a,after)
+    if frame<0.0 {ghost.frame= -1.0
+        return}
+    let center=aim_at(e)
+    if !force && frame==ghost.frame && e.yaw==ghost.yaw && e.pitch==ghost.pitch &&
+        span(e)==ghost.span && length3(sub(center,ghost.focus))<0.000001 {return}
+    ghost.frame=frame
+    ghost.yaw=e.yaw
+    ghost.pitch=e.pitch
+    ghost.span=span(e)
+    ghost.focus=center
+    let original=a.time
+    a.time=frame/a.duration.to_f32()
+    let rig=skeleton(measure(e.params),angle_frame(a))
+    let _=solve_contacts(m.weights,rest,mut rig,a)
+    let mesh=m.clone()
+    pose_cloth(mut sim,mut mesh,rest,rig,e,mut a)
+    a.time=original
+    Ray.render_to(ghost.target)
+    Ray.clear(0)
+    Ray.camera(studio_camera(e))
+    Ray.begin(4)
+    let base=if after {rgb(238,102,40)} else {rgb(28,121,212)}
+    for f in mesh.faces {
+        let light=std.f32.max(0.43,0.72+0.21*f.normal.y+0.14*f.normal.z-0.08*f.normal.x)
+        let c=shade(base,light)
+        Ray.color(c.r,c.g,c.b,255)
+        vertex(mesh.points[f.a])
+        vertex(mesh.points[f.b])
+        vertex(mesh.points[f.c])
+    }
+    Ray.end()
+    Ray.end_camera()
+    Ray.end_target()
+}
+
+priv fn composite(g:Ghost,alpha:u64) needs {Ray} {
+    if g.frame<0.0 {return}
+    let t=g.target
+    let img=ImageHandle{id:t.color,w:t.w,h:t.h,levels:t.levels,format:t.format}
+    let tint:u32=if alpha==0 {0x3dffffff} else if alpha==1 {0x73ffffff} else {0xb0ffffff}
+    Ray.image(img,Area{x:0.0,y:0.0,w:1360.0,h: -900.0},Pixel{x:0.0,y:0.0},tint)
+}

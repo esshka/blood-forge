@@ -1,0 +1,19 @@
+namespace forge
+
+test "part compiler rejects unsafe dimensions and unresolved materials" {
+    let w=wardrobe(true)
+    for row in ["rod hair 0 0 0 0 0 0 1 1","oval skin 0 0 0 1 -1 3","box tin 0 0 0 2 2 2",
+        "loft ink 0 1 0 1 1 0 0 0 1 1","gem gold NaN 0 0 2 4","wrong hair 0 0 1"] {
+        let pos:u64=0
+        assert !read_part(["part test",row.clone(),"end"],mut pos,mut w).is_empty()
+        assert w.library.is_empty() && pos==1
+    }
+    let pos:u64=0
+    assert read_part(["part star","gem gold 0 0 0 2 4","end"],mut pos,mut w)==""
+    assert read_mount(tokens("equip star chest at=1,2,3 turn=0,90,0 scale=1.2"),mut w)==""
+    assert w.items[0].turn.y==90.0
+    for row in ["equip star neck","equip star head tint=bad","equip star head scale=nan",
+        "equip star chest at=0,0","equip star head turn=1,2,3 turn=1,2,3","equip foo back"] {
+        assert !read_mount(tokens(row),mut w).is_empty()
+    }
+}

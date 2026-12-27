@@ -1,0 +1,87 @@
+namespace forge
+
+@derive(Copy, std.Json)
+priv struct Point { x: f32, y: f32, z: f32 }
+
+priv fn xyz(x: f32, y: f32, z: f32) -> Point { Point { x, y, z } }
+
+@derive(Copy)
+priv struct Face { a: u64, b: u64, c: u64, normal: Point, paint: u64 }
+
+priv struct Mesh { morph:MorphSet, guides:Vec<HairGuide>, swatches:Vec<Swatch>, creases:Vec<Crease>, ornaments:u64, panels:Vec<SewnPanel>, bindings:Vec<Binding>, points: Vec<Point>, faces: Vec<Face>, weights:Vec<Influence>, rigid_start:u64, mail_links:u64 }
+
+priv fn empty_mesh() -> Mesh { Mesh { morph:empty_morphs(), guides:[], swatches:[], creases:[], ornaments:0, panels:[], bindings:[], points: [], faces: [], weights:[], rigid_start:std.u64.MAX, mail_links:0 } }
+
+priv fn sub(a: Point, b: Point) -> Point { xyz(a.x-b.x, a.y-b.y, a.z-b.z) }
+
+priv fn face(mut mesh: Mesh, a: u64, b: u64, c: u64, paint: u64) {
+    let u = sub(mesh.points[b], mesh.points[a])
+    let v = sub(mesh.points[c], mesh.points[a])
+    let x = u.y*v.z - u.z*v.y
+    let y = u.z*v.x - u.x*v.z
+    let z = u.x*v.y - u.y*v.x
+    let len = std.f32.sqrt(x*x + y*y + z*z)
+    assert len > 0.000000001
+    mesh.faces.push(Face { a, b, c, normal: xyz(x/len, y/len, z/len), paint })
+}
+
+// Horizontal sections, ascending in local Y. x is a lateral offset for swept tips.
+@derive(Copy)
+priv struct Ring { y: f32, w: f32, d: f32, x: f32 }
+
+priv fn ring(y: f32, w: f32, d: f32) -> Ring { Ring { y, w, d, x: 0.0 } }
+
+priv fn curve(t: f32, square: bool) -> f32 {
+    if !square { return t }
+    if t < 0.0 { -std.f32.sqrt(-t) } else { std.f32.sqrt(t) }
+}
+
+priv fn loft(mut mesh: Mesh, center: Point, sections: Vec<Ring>, n: u64, square: bool, roll: f32, paint: u64) {
+    assert sections.len() >= 2 && n >= 3
+    let base = mesh.points.len()
+    let ca = std.f32.cos(roll)
+    let sa = std.f32.sin(roll)
+    for s in sections {
+        for i in 0..n {
+            let angle: f32 = 6.2831853 * i.to_f32() / n.to_f32()
+            let x = s.x + s.w * curve(std.f32.sin(angle), square)
+            let z = s.d * curve(std.f32.cos(angle), square)
+            mesh.points.push(xyz(center.x + ca*x - sa*s.y, center.y + sa*x + ca*s.y, center.z + z))
+        }
+    }
+    let top = base + (sections.len() - 1)*n
+    for j in 0..(sections.len()-1) {
+        for i in 0..n {
+            let a = base + j*n + i
+            let b = base + j*n + (i+1)%n
+            face(mut mesh, a, b, b+n, paint)
+            face(mut mesh, a, b+n, a+n, paint)
+        }
+    }
+    for i in 1..(n-1) {
+        face(mut mesh, base, base+i+1, base+i, paint)
+        face(mut mesh, top, top+i, top+i+1, paint)
+    }
+}
+
+// Bevels are part of the exported surface, including both end caps.
+priv fn pod(mut m: Mesh, p: Point, r: Point, roll: f32, paint: u64) {
+    let w = r.x
+    let h = r.y
+    let d = r.z
+    loft(mut m, p, [
+        ring(-h, w*0.69, d*0.69), ring(-h*0.86, w*0.91, d*0.91),
+        ring(-h*0.58, w, d), ring(h*0.58, w, d),
+        ring(h*0.86, w*0.91, d*0.91), ring(h, w*0.69, d*0.69)
+    ], 16, true, roll, paint)
+}
+
+priv fn oval(mut m: Mesh, p: Point, r: Point, roll: f32, paint: u64) {
+    let sections: Vec<Ring> = []
+    for i in 0..11 {
+        let a: f32 = (i.to_f32() - 5.0)*0.29
+        let t = std.f32.cos(a)
+        sections.push(ring(std.f32.sin(a)*r.y, t*r.x, t*r.z))
+    }
+    loft(mut m, p, sections, 20, false, roll, paint)
+}

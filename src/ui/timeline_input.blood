@@ -1,0 +1,173 @@
+namespace forge
+
+priv fn ruler_input(mut e:Editor,mut a:Motion,x:i32,y:i32,click:bool,right:bool,wheel:f32) {
+    if wheel!=0.0 {zoom_time(mut e,a,x,wheel)}
+    if right {
+        e.line.drag=5
+        e.line.origin=e.line.start
+        e.line.x=x
+    }
+    if click {
+        a.playing=false
+        e.line.drag=1
+        if y>=714 {
+            let best:i32=11
+            for i in 0..a.keys.len() {
+                let p=tick_x(e,a,a.keys[i].frame.to_f32())
+                let distance=std.num.max(x-p,p-x)
+                if distance<best {
+                    e.line.index=i
+                    best=distance
+                    e.line.drag=2
+                }
+            }
+            if e.line.drag==2 {
+                let id=e.line.index
+                select_key(mut a,id)
+                e.line.x=x
+                e.line.origin=a.keys[id].frame.to_f32()
+            }
+        }
+    }
+    if e.line.drag==1 {let f=tick_frame(e,a,x)
+        seek(mut a,f.to_f32())}
+    if e.line.drag==2 {
+        let t=e.line.origin+(x-e.line.x).to_f32()*view_frames(e,a)/908.0
+        let f=std.f32.round(std.num.clamp(t,0.0,a.duration.to_f32())).to_u64()
+        if a.keys[e.line.index].frame==e.line.origin.to_u64() && f!=e.line.origin.to_u64() {
+            checkpoint(mut e,a)
+        }
+        retime(mut a,e.line.index,f)
+    }
+    if e.line.drag==5 {
+        let width=view_frames(e,a)
+        e.line.start=std.num.clamp(e.line.origin+(e.line.x-x).to_f32()*width/908.0,0.0,a.duration.to_f32()-width)
+    }
+}
+
+priv fn hit(click:bool,x:i32,y:i32,l:i32,t:i32,w:i32) -> bool {
+    click && in_box(x,y,l,t,w,33)
+}
+
+priv fn transport(mut e:Editor,mut a:Motion,rig:Vec<Bone>,x:i32,y:i32,click:bool) -> bool needs { Ray } {
+    let ctrl=Ray.down(341) || Ray.down(345)
+    let shift=Ray.down(340) || Ray.down(344)
+    if (ctrl && Ray.key(90)) || hit(click,x,y,792,646,66) {history(mut e,mut a,shift)
+        return true}
+    if (ctrl && Ray.key(89)) || hit(click,x,y,865,646,70) {history(mut e,mut a,true)
+        return true}
+    if (ctrl && Ray.key(67)) || hit(click,x,y,566,646,61) {copy_pose(mut e,a)
+        return true}
+    if (ctrl && Ray.key(86)) || hit(click,x,y,634,646,65) {paste_pose(mut e,mut a)
+        return true}
+    if Ray.key(75) || hit(click,x,y,484,646,75) {
+        checkpoint(mut e,a)
+        auto_key(mut a,rig)
+        return true
+    }
+    if Ray.key(261) || hit(click,x,y,706,646,76) {
+        if a.keys.len()>1 && a.keys[a.active].frame==frame_number(a) {
+            checkpoint(mut e,a)
+            delete_key(mut a)
+            reveal(mut e,a)
+        } else {notify_editor(mut e,"Select a diamond to delete. Keep at least one key.")}
+        return true
+    }
+    if Ray.key(257) || hit(click,x,y,71,646,72) {toggle_play(mut a)
+        return true}
+    if Ray.key(91) || hit(click,x,y,18,646,47) {step_key(mut a,false)
+        reveal(mut e,a)
+        return true}
+    if Ray.key(93) || hit(click,x,y,149,646,47) {step_key(mut a,true)
+        reveal(mut e,a)
+        return true}
+    if Ray.key(263) || Ray.key(262) || Ray.key(268) || Ray.key(269) {
+        let delta:f32=if Ray.key(263) { -1.0 } else {1.0}
+        let f=if Ray.key(268) {0.0} else if Ray.key(269) {a.duration.to_f32()} else {frame_number(a).to_f32()+delta}
+        a.playing=false
+        seek(mut a,f)
+        reveal(mut e,a)
+        return true
+    }
+    if hit(click,x,y,317,646,55) {checkpoint(mut e,a)
+        a.speed=(a.speed+1)%3}
+    if hit(click,x,y,379,646,97) {checkpoint(mut e,a)
+        a.play_mode=(a.play_mode+1)%3
+        a.direction=1.0}
+    if Ray.key(79) || hit(click,x,y,995,657,112) {e.line.onion= !e.line.onion}
+    if hit(click,x,y,1114,657,112) {e.line.step=(e.line.step+1)%5}
+    if hit(click,x,y,1233,657,102) {e.line.alpha=(e.line.alpha+1)%3}
+    if hit(click,x,y,995,700,90) {
+        checkpoint(mut e,a)
+        a.fps=if a.fps==24 {30} else if a.fps==30 {60} else {24}
+    }
+    if hit(click,x,y,1095,700,42) || hit(click,x,y,1295,700,40) {
+        checkpoint(mut e,a)
+        let delta:u64=if shift {1} else {a.fps}
+        let n=if x<1140 {a.duration-std.num.min(a.duration,delta)} else {std.num.min(MAX_FRAME,a.duration+delta)}
+        change_duration(mut a,n)
+        e.line.zoom=1.0
+        e.line.start=0.0
+    }
+    if hit(click,x,y,995,742,72) {
+        e.line.zoom=1.0
+        e.line.start=0.0
+    }
+    if hit(click,x,y,1074,742,46) {zoom_time(mut e,a,484,-1.0)}
+    if hit(click,x,y,1127,742,46) {zoom_time(mut e,a,484,1.0)}
+    if hit(click,x,y,1180,742,155) {
+        checkpoint(mut e,a)
+        a=blank_motion()
+        e.line.start=0.0
+        e.line.zoom=1.0
+        notify_editor(mut e,"New clip. Undo restores your previous clip.")
+    }
+    false
+}
+
+priv fn timeline_input(mut e:Editor,mut a:Motion,rig:Vec<Bone>,x:i32,y:i32,click:bool) -> bool needs { Ray } {
+    if !e.pose || e.grab.slot<4 {return false}
+    if !Ray.mouse(0) && e.line.drag!=5 {e.line.drag=0}
+    if !Ray.mouse(1) && e.line.drag==5 {e.line.drag=0}
+    if !Ray.mouse(0) {a.drag= -1
+        e.drag= -1}
+    if a.drag>=0 || e.drag== -2 {return false}
+    if transport(mut e,mut a,rig,x,y,click) {return true}
+    // Hovering the graph must not swallow shortcuts like Save, Tab or Load.
+    if e.line.drag==0 && !click && !Ray.press(1) && Ray.wheel()==0.0 {
+        if Ray.key(80) || Ray.key(55) || Ray.key(56) || Ray.key(88) || Ray.key(76) || Ray.key(82) {
+            checkpoint(mut e,a)
+        }
+        if Ray.key(82) {auto_key(mut a,rig)}
+        return false
+    }
+    if e.line.drag==1 || e.line.drag==2 || e.line.drag==5 || (e.line.drag==0 && in_box(x,y,0,682,968,69)) {
+        ruler_input(mut e,mut a,x,y,click,Ray.press(1),Ray.wheel())
+        return true
+    }
+    if e.line.drag!=0 || in_box(x,y,0,751,968,149) {
+        graph_input(mut e,mut a,x,y,click)
+        return true
+    }
+    if x<968 && y>=636 {return true}
+    if (click || Ray.press(1)) && x>=988 && y>=209 && y<600 {
+        let channels=channel_list(a)
+        for i in 0..channels.len() {
+            let top=row_pos(a.group,i)
+            if in_box(x,y,989,top-25,350,37) {
+                a.channel=channels[i]
+                if Ray.press(1) || y>=top-10 {
+                    checkpoint(mut e,a)
+                    auto_key(mut a,rig)
+                }
+            }
+        }
+    }
+    if (a.group>=4 && click && in_box(x,y,994,565,341,70)) || (click && in_box(x,y,994,602,341,36)) || (a.group==3 && click && in_box(x,y,994,499,341,36)) || Ray.key(82) || (click && in_box(x,y,1247,805,83,43)) {
+        checkpoint(mut e,a)
+        auto_key(mut a,rig)
+    }
+    if Ray.key(80) || Ray.key(55) || Ray.key(56) || Ray.key(88) || Ray.key(76) || hit(click,x,y,1125,805,114)
+        || hit(click,x,y,30,547,134) {checkpoint(mut e,a)}
+    false
+}

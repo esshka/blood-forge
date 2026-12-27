@@ -1,0 +1,13 @@
+namespace forge
+
+test "UV boundaries weld and thickened grids close only the exposed rims" {
+    let msg=""
+    let code="Forge/3\nname=Grid\nparam seed = 37\npart cloth\nsurface cloth 5 4 open (u*10) (v*8) (noise(seed,u*3,v*2)) 0.3\nsurface gold 12 5 wrap_u (4*cos(360*u)) (4*sin(360*u)) (v*7) 0.4\nsurface gold 5 12 wrap_v (4*cos(360*v)) (u*7) (4*sin(360*v)) 0.4\nsurface steel 16 8 torus ((6+cos(v*360))*cos(u*360)) ((6+cos(v*360))*sin(u*360)) sin(v*360)\nend\nequip cloth back"
+    let .Some(d)=parse_design(code,mut msg) else {assert false
+        return}
+    let shapes=d.plan.library[0].shapes
+    assert shapes[0].data.points.len()==60 && shapes[3].data.points.len()==128
+    for s in shapes {assert closed_surface(s.data) && mesh_volume(s.data)>0.0}
+    assert parse_design(code.replace("5 4 open","0 4 open"),mut msg).is_none()
+    assert parse_design(code.replace("noise(seed,u*3,v*2)","1/(u-u)"),mut msg).is_none()
+}

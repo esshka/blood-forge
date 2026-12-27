@@ -1,0 +1,37 @@
+namespace forge
+
+// Interpolate control displacements with a cubic Hermite spline. One-sided
+// derivatives at endpoints and exact zero spans preserve the pinned roots.
+priv fn guide_offset(offsets:Vec<Point>,row:u64,rows:u64) -> Point {
+    let span=(rows-1)/(offsets.len()-1)
+    let i=std.num.min(row/span,offsets.len()-2)
+    let t=(row-i*span).to_f32()/span.to_f32()
+    let a=offsets[i]
+    let b=offsets[i+1]
+    if t==0.0 || (dot3(a,a)==0.0 && dot3(b,b)==0.0) {return a}
+    let left=if i==0 {sub(b,a)} else {times(sub(b,offsets[i-1]),0.5)}
+    let right=if i+2==offsets.len() {sub(b,a)} else {times(sub(offsets[i+2],a),0.5)}
+    let smooth=t*t*(3.0-2.0*t)
+    plus(blend3(a,b,smooth),plus(times(left,t*(1.0-t)*(1.0-t)),times(right,-t*t*(1.0-t))))
+}
+
+// Move and rotate each complete cross-section, preserving a curl's radius
+// and all three alternating strands of a braid around a common centerline.
+priv fn bend_hair(mut m:Mesh,p:Swatch,offsets:Vec<Point>,head:Bone) {
+    let axis=m.guides[p.source].axis
+    let motion:Vec<Point>=[]
+    for i in 0..p.rows {motion.push(guide_offset(offsets,i,p.rows))}
+    for i in 0..(p.rows-1) {
+        let delta=motion[i]
+        if dot3(delta,delta)==0.0 {continue}
+        let lo=if i>0 {i-1} else {0}
+        let center=move_point(head,axis[i])
+        let before=rotate(head.rotation,sub(axis[i+1],axis[lo]))
+        let after=plus(before,sub(motion[i+1],motion[lo]))
+        let rotation=if length3(after)<0.000001 {identity()} else {swing(before,after)}
+        let row=p.first+i*p.cols
+        for j in row..(row+p.cols) {
+            m.points[j]=plus(plus(center,delta),rotate(rotation,sub(m.points[j],center)))
+        }
+    }
+}

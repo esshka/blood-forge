@@ -1,0 +1,148 @@
+namespace forge
+
+// Compile numerical fields once with the surrounding lexical environment.
+// Color and fabric names stay symbolic until all libraries have been loaded.
+priv struct HairLayer {
+    kind:str, paint:str, accent:str, tie:str, fabric:str, count:u64,
+    values:Map<str,f32>, points:Map<str,Point>, source:str
+}
+
+priv fn hair_commands() -> Vec<str> {["scalp","strand","bangs","mane","tail","curl","braid"]}
+
+priv fn hair_options(kind:str) -> Vec<str> {
+    if kind=="scalp" {return ["volume","accent"]}
+    let keys:Vec<str>=["width","volume","length","sweep","taper","pin","fabric","accent"]
+    if kind=="bangs" || kind=="mane" || kind=="tail" {
+        for k in ["count","spread","seed","variation"] {keys.push(k.clone())}
+    }
+    if kind=="bangs" {keys.push("parting")
+        keys.push("split")}
+    else {
+        for k in ["trail","turns","phase"] {keys.push(k.clone())}
+        if kind!="mane" {
+            for k in ["at","via","via2","to","lift"] {keys.push(k.clone())}
+        }
+        if kind=="curl" || kind=="braid" {keys.push("radius")}
+        else {keys.push("wave")}
+        if kind=="tail" || kind=="braid" {keys.push("tie")}
+    }
+    keys
+}
+
+priv fn hair_schema() -> str {
+    let commands=Map.new<str,Vec<str>>()
+    for kind in hair_commands() {commands.insert(kind.clone(),hair_options(kind))}
+    let out="\"hair\":{\"apply\":\"groom part(args)\",\"syntax\":\"command paint [key=expression ...]\","
+    out.push("\"commands\":${std.json.encode(commands)},\"space\":\"head-local cm from chin\",")
+    out.push("\"maxLayers\":64,\"maxLocks\":96,\"maxVertices\":60000,\"physics\":\"simulate hair id or fabric=id|rigid\"},")
+    out
+}
+
+priv fn vector_option(k:str) -> bool {k=="at" || k=="via" || k=="via2" || k=="to"}
+
+priv fn hair_line(words:Vec<str>,names:Vec<str>,env:Program,mut ins:Instruction) fails {DslError} {
+    if words.len()<2 || !symbol_id(words[1]) {fail DslError{message:"expected ${words[0]} paint [options]"}}
+    ins.label=words[1].clone()
+    let allowed=hair_options(ins.kind)
+    let seen:Vec<str>=[]
+    for i in 2..words.len() {
+        let (k,value)=assignment(words[i])?
+        if !allowed.contains(k) {fail DslError{message:"unknown ${ins.kind} option $k"}}
+        if seen.contains(k) {fail DslError{message:"repeated ${ins.kind} option $k"}}
+        seen.push(k.clone())
+        if k=="accent" || k=="tie" || k=="fabric" {
+            if !symbol_id(value) {fail DslError{message:"expected $k=name"}}
+            ins.options.push(words[i].clone())
+        } else {
+            ins.options.push(k.clone())
+            if vector_option(k) {
+                let coords=groups(value,44)?
+                if coords.len()!=3 {fail DslError{message:"expected $k=x,y,z"}}
+                for v in coords {ins.args.push(formula(v,names,env.funcs)?)}
+            } else {ins.args.push(formula(value,names,env.funcs)?)}
+        }
+    }
+    if seen.contains("to") && (seen.contains("length") || seen.contains("sweep") || seen.contains("trail")) {
+        fail DslError{message:"to replaces length, sweep and trail"}
+    }
+    if seen.contains("via") && seen.contains("lift") {fail DslError{message:"via replaces lift"}}
+}
+
+priv fn hair_value(kind:str,k:str,v:f32) -> f32 fails {DslError} {
+    if k=="count" || k=="seed" {
+        if std.f32.floor(v)!=v {fail DslError{message:"$k must be an integer"}}
+        if k=="seed" {return checked_value(k,v,0.0,1000000.0)?}
+        return checked_value(k,v,1.0,32.0)?
+    }
+    if k=="volume" {
+        if kind=="scalp" {return checked_value(k,v,0.96,1.4)?}
+        return checked_value(k,v,0.4,2.5)?
+    }
+    if k=="length" {return checked_value(k,v,3.0,if kind=="bangs" {17.0} else {135.0})?}
+    if k=="width" {return checked_value(k,v,0.3,12.0)?}
+    if k=="radius" {return checked_value(k,v,0.25,12.0)?}
+    if k=="spread" {return checked_value(k,v,0.0,40.0)?}
+    if k=="parting" {return checked_value(k,v,-7.0,7.0)?}
+    if k=="split" || k=="wave" {return checked_value(k,v,0.0,10.0)?}
+    if k=="turns" {return checked_value(k,v,-9.0,9.0)?}
+    if k=="phase" {return checked_value(k,v,-360.0,360.0)?}
+    if k=="taper" {return checked_value(k,v,0.06,1.0)?}
+    if k=="pin" {return checked_value(k,v,0.0,0.9)?}
+    if k=="variation" {return checked_value(k,v,0.0,0.6)?}
+    checked_value(k,v,-85.0,85.0)?
+}
+
+priv fn hair_layer(cmd:Instruction,args:Vec<f32>,paints:Vec<str>) -> HairLayer fails {DslError} {
+    let kind=cmd.kind
+    let count:u64=if kind=="mane" {13} else if kind=="bangs" {7} else if kind=="tail" {6} else {1}
+    let h=HairLayer{kind:kind.clone(),paint:cmd.label.clone(),accent:"",tie:"",fabric:"",
+        count,values:Map.new(),points:Map.new(),source:cmd.source.clone()}
+    let cursor:u64=0
+    for key in cmd.options {
+        if key.contains("=") {
+            let (k,v)=assignment(key)?
+            if k=="fabric" {h.fabric=v.clone()}
+            else {
+                if !paints.contains(v) {fail DslError{message:"unknown hair paint $v"}}
+                if k=="tie" {h.tie=v.clone()} else {h.accent=v.clone()}
+            }
+        } else if vector_option(key) {
+            let p=triple(args,cursor)
+            if !(length3(p)<=180.0) {fail DslError{message:"$key exceeds 180 cm"}}
+            h.points.insert(key.clone(),p)
+            cursor+=3
+        } else {
+            let v=hair_value(kind,key,args[cursor])?
+            if key=="count" {h.count=v.to_u64()}
+            h.values.insert(key.clone(),v)
+            cursor+=1
+        }
+    }
+    h
+}
+
+priv fn hair_locks(h:HairLayer) -> u64 {
+    if h.kind=="scalp" {0} else if h.kind=="braid" {3} else {h.count}
+}
+
+priv fn add_groom(mut layers:Vec<HairLayer>,more:Vec<HairLayer>,config:Dynamics) fails {DslError} {
+    let locks:u64=0
+    let cap=false
+    for h in layers {
+        locks+=hair_locks(h)
+        if h.kind=="scalp" {cap=true}
+    }
+    for h in more {
+        if layers.len()>=64 {fail DslError{message:"at most 64 hair layers"}}
+        locks+=hair_locks(h)
+        if locks>96 {fail DslError{message:"at most 96 generated locks"}}
+        if h.kind=="scalp" {
+            if cap {fail DslError{message:"only one scalp per character"}}
+            cap=true
+        }
+        if !h.fabric.is_empty() && h.fabric!="rigid" && !config.names.contains(h.fabric) {
+            fail DslError{message:"${h.source} unknown fabric ${h.fabric}"}
+        }
+        layers.push(h.clone())
+    }
+}

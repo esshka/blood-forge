@@ -1,0 +1,48 @@
+namespace forge
+
+test "timed keys interpolate by local frame and survive single-key playback" {
+    let a=new_motion()
+    put_key(mut a,keyframe(12,preset(4)))
+    assert a.keys.len()==3 && a.keys[1].angles[21]==92
+    seek(mut a,6.0)
+    assert angle_frame(a)[21]==46.0
+    retime(mut a,1,55)
+    assert a.keys[1].frame==47
+    delete_key(mut a)
+    delete_key(mut a)
+    delete_key(mut a)
+    assert a.keys.len()==1
+    advance(mut a,0.05)
+    assert angle_frame(a)[14]==0.0
+}
+
+test "curve handles affect time and channel overrides stay independent" {
+    let a=new_motion()
+    let c=Ease{mode:3,x1:0.10,y1:0.6,x2:0.28,y2:0.92}
+    a.keys[0].curves[MASTER]=ease(2)
+    a.keys[0].curves[14]=c
+    seek(mut a,24.0)
+    assert angle_frame(a)[14]>76.0 && angle_frame(a)[12]==0.0
+    assert easing(c,0.0)==0.0 && easing(c,1.0)==1.0
+    assert easing(ease(1),0.37)==0.37
+}
+
+test "loop, once and bounce use the rate and the full length of the take" {
+    let a=demo_motion()
+    assert frame_count(a)==108
+    a.fps=24
+    a.speed=2
+    assert frame_count(a)==68
+    seek(mut a,107.0)
+    advance(mut a,0.0625)
+    assert frame_number(a)==2
+    a.play_mode=2
+    a.playing=true
+    seek(mut a,107.0)
+    advance(mut a,0.0625)
+    assert !a.playing && frame_number(a)==108
+    a.play_mode=0
+    assert frame_count(a)==135
+    advance(mut a,0.0625)
+    assert frame_number(a)==105 && a.direction<0.0
+}

@@ -1,0 +1,135 @@
+namespace forge
+
+priv struct Ribbon {
+    paint:str, socket:str, fabric:u64, at:Point, length:f32, width:f32, sweep:f32, trail:f32, source:str
+}
+
+priv struct Dynamics {
+    names:Vec<str>, fabrics:Vec<Fabric>, targets:Map<str,u64>, ribbons:Vec<Ribbon>,
+    weather:Weather, wind_set:bool, solver_set:bool
+}
+
+priv fn dynamics() -> Dynamics {
+    Dynamics{names:[],fabrics:[],targets:Map.new(),ribbons:[],weather:calm(),wind_set:false,solver_set:false}
+}
+
+priv fn physics_schema() -> str {
+    let out="\"physics\":{\"engine\":\"XPBD\",\"hz\":60,\"commands\":["
+    out.push("\"fabric id [mass=kg stretch=c shear=c bend=c follow=Hz damping=n drag=n friction=n thickness=m]\",")
+    out.push("\"simulate cloak|skirt|hair id\",\"wind x y z [gust=0..1 frequency=Hz]\",")
+    out.push("\"solver [gravity=n iterations=1..12 substeps=1..4 self_collision=0|1]\",")
+    out.push("\"ribbon paint socket id [at=x,y,z length=cm width=cm sweep=cm trail=cm]\"],")
+    out.push("\"maxFabrics\":16,\"maxRibbons\":12,\"disable\":\"--no-physics\"},")
+    out
+}
+
+priv fn checked_value(k:str,v:f32,lo:f32,hi:f32) -> f32 fails {DslError} {
+    if !std.f32.is_finite(v) || v<lo || v>hi {fail DslError{message:"$k must be in $lo..$hi"}}
+    v
+}
+
+priv fn fabric_option(mut f:Fabric,k:str,v:f32) fails {DslError} {
+    if k=="mass" {f.mass=checked_value(k,v,0.001,1.0)?}
+    else if k=="stretch" {f.stretch=checked_value(k,v,0.0,0.1)?}
+    else if k=="shear" {f.shear=checked_value(k,v,0.0,1.0)?}
+    else if k=="bend" {f.bend=checked_value(k,v,0.0,1.0)?}
+    else if k=="follow" {f.follow=checked_value(k,v,0.0,30.0)?}
+    else if k=="damping" {f.damping=checked_value(k,v,0.0,50.0)?}
+    else if k=="drag" {f.drag=checked_value(k,v,0.0,1.0)?}
+    else if k=="friction" {f.friction=checked_value(k,v,0.0,1.0)?}
+    else if k=="thickness" {f.thickness=checked_value(k,v,0.0,0.05)?}
+    else {fail DslError{message:"unknown fabric property $k"}}
+}
+
+priv fn solver_option(mut w:Weather,k:str,v:f32) fails {DslError} {
+    if k=="self_collision" {
+        if v!=0.0 && v!=1.0 {fail DslError{message:"self_collision requires 0 or 1"}}
+        w.self_collision=v==1.0
+    }
+    else if k=="gravity" {w.gravity=checked_value(k,v,0.0,40.0)?}
+    else if k=="iterations" || k=="substeps" {
+        if std.f32.floor(v)!=v {fail DslError{message:"$k requires an integer"}}
+        if k=="iterations" {w.iterations=checked_value(k,v,1.0,12.0)?.to_u64()}
+        else {w.substeps=checked_value(k,v,1.0,4.0)?.to_u64()}
+    } else {fail DslError{message:"unknown solver option $k"}}
+}
+
+priv fn fabric_id(config:Dynamics,name:str) -> u64 fails {DslError} {
+    let id=lookup_id(config.names,name)
+    if id==std.u64.MAX {fail DslError{message:"unknown fabric $name"}}
+    id
+}
+
+priv fn physics_line(words:Vec<str>,source:str,mut config:Dynamics,mut env:Program) fails {DslError} {
+    let cmd=words[0]
+    let w=config.weather
+    let f=linen()
+    let ribbon=Ribbon{paint:"",socket:"",fabric:0,at:xyz(0.0,0.0,0.0),length:54.0,width:3.8,
+        sweep:0.0,trail:8.0,source:source.clone()}
+    let first:u64=1
+    if cmd=="simulate" {
+        if words.len()!=3 || (words[1]!="cloak" && words[1]!="hair" && words[1]!="skirt") {
+            fail DslError{message:"expected simulate cloak|hair|skirt fabric"}
+        }
+        if config.targets.contains(words[1]) {fail DslError{message:"repeated simulate ${words[1]}"}}
+        let id=fabric_id(config,words[2])?
+        config.targets.insert(words[1].clone(),id)
+        return
+    } else if cmd=="fabric" {
+        if words.len()<2 || !symbol_id(words[1]) {fail DslError{message:"expected fabric name"}}
+        if config.names.contains(words[1]) {fail DslError{message:"duplicate fabric ${words[1]}"}}
+        if config.fabrics.len()>=16 {fail DslError{message:"at most 16 fabrics"}}
+        first=2
+    } else if cmd=="ribbon" {
+        if words.len()<4 || !sockets().contains(words[2]) || words[2]=="torso" {
+            fail DslError{message:"expected ribbon paint socket fabric (use chest or waist for torso)"}
+        }
+        if config.ribbons.len()>=12 {fail DslError{message:"at most 12 ribbons"}}
+        ribbon.paint=words[1].clone()
+        ribbon.socket=words[2].clone()
+        ribbon.fabric=fabric_id(config,words[3])?
+        first=4
+    } else if cmd=="wind" {
+        if config.wind_set || words.len()<4 {fail DslError{message:"expected a single wind x y z"}}
+        let v:Vec<f32>=[]
+        for i in 1..4 {v.push(checked_value("wind",scalar(words[i],mut env)?,-30.0,30.0)?)}
+        w.wind=triple(v,0)
+        config.wind_set=true
+        first=4
+    } else {
+        if config.solver_set || words.len()<2 {fail DslError{message:"expected a single solver with options"}}
+        config.solver_set=true
+    }
+    let used:Vec<str>=[]
+    for i in first..words.len() {
+        let (k,expr)=assignment(words[i])?
+        if used.contains(k) {fail DslError{message:"duplicate option $k"}}
+        used.push(k.clone())
+        if cmd=="ribbon" && k=="at" {
+            let coords=groups(expr,44)?
+            if coords.len()!=3 {fail DslError{message:"expected at=x,y,z"}}
+            let numbers:Vec<f32>=[]
+            for coord in coords {numbers.push(checked_value(k,scalar(coord,mut env)?,-100.0,100.0)?)}
+            ribbon.at=triple(numbers,0)
+            continue
+        }
+        let v=scalar(expr,mut env)?
+        if cmd=="fabric" {fabric_option(mut f,k,v)?}
+        else if cmd=="solver" {solver_option(mut w,k,v)?}
+        else if cmd=="wind" {
+            if k=="gust" {w.gust=checked_value(k,v,0.0,1.0)?}
+            else if k=="frequency" {w.frequency=checked_value(k,v,0.0,10.0)?}
+            else {fail DslError{message:"unknown wind option $k"}}
+        } else if k=="length" {ribbon.length=checked_value(k,v,5.0,180.0)?}
+        else if k=="width" {ribbon.width=checked_value(k,v,0.5,24.0)?}
+        else if k=="sweep" {ribbon.sweep=checked_value(k,v,-80.0,80.0)?}
+        else if k=="trail" {ribbon.trail=checked_value(k,v,-80.0,80.0)?}
+        else {fail DslError{message:"unknown ribbon option $k"}}
+    }
+    config.weather=w
+    if cmd=="fabric" {
+        config.names.push(words[1].clone())
+        config.fabrics.push(f)
+    }
+    if cmd=="ribbon" {config.ribbons.push(move ribbon)}
+}

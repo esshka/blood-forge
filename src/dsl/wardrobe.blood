@@ -1,0 +1,137 @@
+namespace forge
+
+priv struct Slot { field:str, values:Vec<str> }
+
+// The first value in each slot is its default. Validation and discovery use the same table.
+priv fn slots() -> Vec<Slot> {
+    [
+        Slot{field:"gaze",values:["round","sharp","gentle"]},
+        Slot{field:"brows",values:["level","bold","soft"]},
+        Slot{field:"mouth",values:["calm","smile","frown"]},
+        Slot{field:"marks",values:["none","gold","freckles"]},
+        Slot{field:"haircut",values:["bob","crop","long","twins","moon","none"]},
+        Slot{field:"bangs",values:["split","straight","swept","none"]},
+        Slot{field:"outfit",values:["tunic","dress","suit","tailored"]},
+        Slot{field:"collar",values:["none","cowl","scarf"]},
+        Slot{field:"belt",values:["plain","sash","none"]},
+        Slot{field:"armor",values:["none","mail","fine_mail","plate"]},
+        Slot{field:"bracers",values:["off","on"]},
+        Slot{field:"boots",values:["short","high"]},
+        Slot{field:"earrings",values:["off","on"]},
+        Slot{field:"diadem",values:["off","on"]}
+    ]
+}
+
+priv fn choice(w:Wardrobe,field:str) -> str {
+    let table=slots()
+    for i in 0..table.len() {if table[i].field==field {return w.choices[i].clone()}}
+    ""
+}
+priv fn uses_hand(w:Wardrobe,left:bool) -> bool {
+    let socket=if left {"left_hand"} else {"right_hand"}
+    for item in w.items {if item.socket==socket {return true}}
+    false
+}
+
+priv fn rgb_literal(value:str) -> Option<Rgb> {
+    if value.len()!=6 {return .None}
+    for b in value.chars() {
+        if !((b>=48 && b<=57) || (b>=65 && b<=70) || (b>=97 && b<=102)) {return .None}
+    }
+    let n=std.num.parse_u64_radix(value,16) ?? std.u64.MAX
+    if n>16777215 {return .None}
+    .Some(rgb((n/65536).to_u8(),((n/256)%256).to_u8(),(n%256).to_u8()))
+}
+
+priv fn no_bom(text:str) -> str {
+    if text.len()>=3 && text.byte(0)==239 && text.byte(1)==187 && text.byte(2)==191 {return text[3..text.len()].clone()}
+    text.clone()
+}
+
+priv fn library_file(s:str) -> bool {
+    if !s.ends_with(".parts") || s.len()<=6 {return false}
+    symbol_id(s[0..s.len()-6])
+}
+
+priv struct Source { file:str, data:str }
+priv fn import_parts(source:Source,mut w:Wardrobe) -> str {
+    let rows=no_bom(source.data).lines()
+    if rows.is_empty() || rows[0].trim()!="Parts/1" {return "${source.file} expected Parts/1 header"}
+    let line:u64=1
+    while line<rows.len() {
+        let row=rows[line].trim()
+        if !row.is_empty() && !row.starts_with("#") {
+            let words=tokens(row)
+            if words[0]!="part" {return "${source.file} line ${line+1} expected part declaration"}
+            let error=read_part(rows,mut line,mut w)
+            if !error.is_empty() {return "${source.file} line ${line+1} $error"}
+        }
+        line+=1
+    }
+    ""
+}
+
+priv fn read_design(path:str,args:Vec<str>,mut error:str) -> Option<Design> needs {std.sys.Fs} {
+    error="could not read UTF-8 recipe"
+    let text=std.sys.Fs.read_text(path) ?? ""
+    if text.is_empty() {return .None}
+    let sources:Vec<Source>=[]
+    let rows=no_bom(text).lines()
+    let modern= !rows.is_empty() && rows[0].trim()=="Forge/3"
+    if !modern && (args.contains("--param") || args.contains("--preset")) {
+        error="Parameter options require Forge/3"
+        return .None
+    }
+    if !rows.is_empty() && (rows[0].trim()=="Forge/2" || modern) {
+        let folder=std.path.parent(path.replace("\\","/")) ?? "."
+        for i in 1..rows.len() {
+            let words=tokens(rows[i].trim())
+            if words.len()!=2 || words[0]!="use" {continue}
+            let file=words[1]
+            error="line ${i+1} expected a sibling Name.parts file"
+            if !library_file(file) {return .None}
+            error="line ${i+1} at most eight libraries"
+            if sources.len()>=8 {return .None}
+            error="line ${i+1} could not read $file"
+            let data=std.sys.Fs.read_text(std.path.join(folder,file)) ?? ""
+            if data.is_empty() {return .None}
+            sources.push(Source{file:file.clone(),data:move data})
+        }
+    }
+    if modern && args.contains("--preset") {
+        error="expected --preset FILE without --param"
+        let preset=arg_value(args,"--preset")
+        if args.contains("--param") || preset.is_empty() {return .None}
+        error="missing or invalid preset $preset"
+        let .Some(options)=preset_args(std.sys.Fs.read_text(preset) ?? "") else {return .None}
+        return voiced_design(path,text,sources,options,mut error)
+    }
+    if modern {return voiced_design(path,text,sources,args,mut error)}
+    compile_design(text,sources,mut error)
+}
+
+priv fn parse_design(text:str,mut problem:str) -> Option<Design> {
+    compile_design(text,[],mut problem)
+}
+
+priv fn voiced_design(path:str,text:str,sources:Vec<Source>,args:Vec<str>,mut error:str) -> Option<Design> needs {std.sys.Fs} {
+    let .Some(d)=procedural(text,sources,args,mut error) else {return .None}
+    let file=d.plan.face.dialogue.voice
+    if !file.is_empty() {
+        let seconds=wave_seconds(voice_path(path,file)) catch {
+            std.sys.IoError{..} => {
+                error="missing or unreadable voice file $file"
+                return .None
+            }
+        }
+        let frames=seconds*d.plan.face.dialogue.voice_fps.to_f32()
+        if seconds<=0.0 || frames>MAX_FRAME.to_f32() {
+            error="expected a nonempty PCM or float WAV within the timeline limit ($file)"
+            return .None
+        }
+        d.plan.face.dialogue.seconds=seconds
+        d.plan.face.dialogue.end=std.f32.max(d.plan.face.dialogue.end,frames)
+        d.plan.portrait.morph.speech.seconds=seconds
+    }
+    .Some(move d)
+}

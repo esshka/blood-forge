@@ -1,0 +1,166 @@
+namespace forge
+
+priv struct Timeline {
+    start:f32, zoom:f32, drag:u64, origin:f32, x:i32, index:u64
+    local:bool, onion:bool, step:u64, alpha:u64
+    clipboard:Vec<Keyframe>, undo:Vec<str>, redo:Vec<str>
+}
+
+priv fn timeline() -> Timeline {
+    Timeline{start:0.0,zoom:1.0,drag:0,origin:0.0,x:0,index:0,local:false,
+        onion:false,step:0,alpha:1,clipboard:[],undo:[],redo:[]}
+}
+
+priv fn demo_motion() -> Motion {
+    let a=new_motion()
+    a.keys.clear()
+    a.duration=108
+    a.play_mode=1
+    a.keys.push(keyframe(0,neutral()))
+    a.keys.push(keyframe(26,preset(1)))
+    a.keys.push(keyframe(51,preset(2)))
+    a.keys.push(keyframe(81,preset(4)))
+    a.keys.push(keyframe(108,neutral()))
+    a.keys[1].curves[MASTER]=Ease{mode:3,x1:0.25,y1:0.03,x2:0.38,y2:0.94}
+    select_key(mut a,1)
+    a
+}
+
+priv fn blank_motion() -> Motion {
+    let a=new_motion()
+    a.keys.truncate(1)
+    a.duration=90
+    a
+}
+
+priv fn checkpoint(mut e:Editor,a:Motion) {
+    let state=pack_motion(a)
+    let n=e.line.undo.len()
+    if n>0 && e.line.undo[n-1]==state {return}
+    if n>=32 {let _=e.line.undo.remove(0) ?? ""}
+    e.line.undo.push(move state)
+    e.line.redo.clear()
+}
+
+priv fn history(mut e:Editor,mut a:Motion,redo:bool) {
+    let text=if redo {e.line.redo.pop() ?? ""} else {e.line.undo.pop() ?? ""}
+    let .Some(prior)=parse_motion(text) else {return}
+    if redo {e.line.undo.push(pack_motion(a))} else {e.line.redo.push(pack_motion(a))}
+    let selected=a.selected
+    let group=a.group
+    let channel=a.channel
+    let overlay=a.overlay
+    let mirror=a.mirror
+    a=move prior
+    choose_bone(mut a,selected)
+    if group>=4 {a.group=group}
+    a.channel=channel
+    a.overlay=overlay
+    a.mirror=mirror
+    e.line.drag=0
+    e.line.zoom=1.0
+    e.line.start=0.0
+}
+
+priv fn selected_channel(a:Motion) -> u64 {
+    let list=channel_list(a)
+    for id in list {if id==a.channel && controlled_bone(id)==a.selected {return id}}
+    for id in list {if controlled_bone(id)==a.selected {return id}}
+    list[0]
+}
+
+priv fn track_name(a:Motion) -> str {
+    let id=selected_channel(a)
+    let list=channel_list(a)
+    let names=channel_names(a.group)
+    for i in 0..list.len() {if list[i]==id {return names[i].clone()}}
+    ""
+}
+
+priv fn auto_key(mut a:Motion,rig:Vec<Bone>) {
+    let f=frame_number(a)
+    let i=preceding(a,f.to_f32())
+    if a.keys[i].frame==f {select_key(mut a,i)
+        return}
+    seek(mut a,f.to_f32())
+    let key=keyframe(f,neutral())
+    key.face=face_frame(a)
+    let angles=angle_frame(a)
+    for id in 0..CHANNELS {key.angles[id]=std.f32.round(angles[id]).to_i32()}
+    let s=interval(a,cursor(a))
+    for slot in 0..4 {
+        let left=a.keys[s.left].targets[slot]
+        let right=a.keys[s.right].targets[slot]
+        let g=goal_at(a,slot,rig[effector(slot)].pivot)
+        if g.enabled && left.enabled!=right.enabled {g.p=rig[effector(slot)].pivot}
+        key.targets[slot]=g
+    }
+    if s.u>0.0 && s.u<1.0 {
+        for channel in 0..TRACK_COUNT {
+            let (first,second)=divide_curve(a.keys[i].curves[channel],s.u)
+            a.keys[i].curves[channel]=first
+            key.curves[channel]=second
+        }
+    }
+    put_key(mut a,move key)
+}
+
+priv fn view_frames(e:Editor,a:Motion) -> f32 {
+    a.duration.to_f32()/e.line.zoom
+}
+
+priv fn tick_x(e:Editor,a:Motion,frame:f32) -> i32 {
+    std.f32.round(30.0+908.0*(frame-e.line.start)/view_frames(e,a)).to_i32()
+}
+
+priv fn tick_frame(e:Editor,a:Motion,x:i32) -> u64 {
+    let t=e.line.start+(x.to_f32()-30.0)*view_frames(e,a)/908.0
+    std.f32.round(std.num.clamp(t,0.0,a.duration.to_f32())).to_u64()
+}
+
+priv fn zoom_time(mut e:Editor,a:Motion,x:i32,wheel:f32) {
+    let u=std.num.clamp((x.to_f32()-30.0)/908.0,0.0,1.0)
+    let under=e.line.start+u*view_frames(e,a)
+    let factor=if wheel>0.0 {1.4} else {1.0/1.4}
+    e.line.zoom=std.num.clamp(e.line.zoom*factor,1.0,std.f32.max(1.0,a.duration.to_f32()/6.0))
+    let width=view_frames(e,a)
+    e.line.start=std.num.clamp(under-u*width,0.0,a.duration.to_f32()-width)
+}
+
+priv fn reveal(mut e:Editor,a:Motion) {
+    let w=view_frames(e,a)
+    let f=cursor(a)
+    if f<e.line.start || f>e.line.start+w {
+        e.line.start=std.num.clamp(f-w*0.5,0.0,a.duration.to_f32()-w)
+    }
+}
+
+priv fn step_key(mut a:Motion,forward:bool) {
+    let i=a.active
+    if forward {i=if i+1<a.keys.len() {i+1} else {0}}
+    else if a.keys[i].frame>=frame_number(a) {i=if i>0 {i-1} else {a.keys.len()-1}}
+    select_key(mut a,i)
+}
+
+priv fn toggle_play(mut a:Motion) {
+    if !a.playing && a.time>=1.0 {
+        if a.play_mode==0 {a.direction= -1.0} else {seek(mut a,0.0)}
+    }
+    if a.time==0.0 {a.direction=1.0}
+    a.playing= !a.playing
+}
+
+priv fn copy_pose(mut e:Editor,a:Motion) {
+    e.line.clipboard.clear()
+    e.line.clipboard.push(a.keys[a.active].clone())
+    notify_editor(mut e,"Copied key at frame ${a.keys[a.active].frame}")
+}
+
+priv fn paste_pose(mut e:Editor,mut a:Motion) {
+    if e.line.clipboard.is_empty() {notify_editor(mut e,"Copy a key first")
+        return}
+    checkpoint(mut e,a)
+    let k=e.line.clipboard[0].clone()
+    k.frame=frame_number(a)
+    put_key(mut a,move k)
+}

@@ -1,0 +1,56 @@
+namespace forge
+
+test "a planted ranger can move the bow hand without moving the boots" {
+    let error=""
+    let .Some(d)=parse_design("Forge/1\nname=Scout\nheight=174\narm_angle=17\nmail=1\nbow=134\ncloak=96\narrows=5",mut error) else {
+        assert false
+        return
+    }
+    let b=measure(d.body)
+    let m=actor_mesh(d,b,true)
+    let rest=m.points.clone()
+    let a=ranger_motion(true)
+    let ref=skeleton(b,angle_frame(a))
+    ground_rig(m.weights,rest,mut ref)
+    for side in 0..2 {lock_foot(mut a,ref,side,true)}
+    let goal=plus(ref[9].pivot,xyz(-0.07,0.09,0.04))
+    a.keys[1].targets[0]=Goal{enabled:true,p:goal,angle:0.0}
+    for frame in [0.0f32,22.0,45.0,68.0,90.0] {
+        seek(mut a,frame)
+        let rig=skeleton(b,angle_frame(a))
+        let error_m=solve_contacts(m.weights,rest,mut rig,a)
+        assert error_m<0.0001
+        apply_skin(mut m,rest,rig,true)
+        assert valid_actor(m,d.colors.len(),rig.len())
+        if frame==45.0 {assert length3(sub(rig[9].pivot,goal))<0.0001}
+        for side in 0..2 {
+            let foot=effector(2+side)
+            assert length3(sub(rig[foot].pivot,a.pins[side].p))<0.0001
+            assert std.f32.abs(sole_height(m.weights,rest,rig,foot))<0.0001
+        }
+        let tip=m.points.len()-1
+        assert length3(sub(m.points[tip],move_point(rig[9],rest[tip])))<0.0001
+    }
+}
+
+test "modular hair, clothing and armor compose on the same weighted rig" {
+    let error=""
+    for variant in ["haircut=twins\nbangs=straight\narmor=plate\noutfit=dress\ncollar=scarf",
+        "haircut=long\nbangs=swept\narmor=mail\nboots=high\nears=11",
+        "haircut=none\noutfit=suit\ngaze=gentle\nmarks=freckles",
+        "haircut=crop\nbrows=soft\nbracers=on\nmouth=smile",
+        "haircut=moon\nponytail=52\ncollar=cowl\nearrings=on",
+        "haircut=bob\nbelt=sash\nmouth=frown\ndiadem=on"] {
+        let .Some(d)=parse_design("Forge/2\nname=Probe\n$variant",mut error) else {
+            assert false
+            return
+        }
+        let b=measure(d.body)
+        let m=actor_mesh(d,b,true)
+        let rest=m.points.clone()
+        let rig=skeleton(b,angle_frame(ranger_motion(false)))
+        deform(mut m,rest,mut rig)
+        assert valid_actor(m,d.colors.len(),rig.len())
+        assert (m.mail_links>0)==(d.options[MAIL]>0)
+    }
+}

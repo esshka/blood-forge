@@ -1,0 +1,12 @@
+namespace forge
+
+test "pose sliders clip, mirror, scrub and restore without changing the other key" {
+    let a=new_motion()
+    a.mirror=true
+    control(mut a,1330,row_pos(1,4),true,true,false)
+    assert a.keys[0].angles[14]==126 && a.keys[0].angles[49]==126
+    control(mut a,1000,row_pos(1,4),false,false,true)
+    assert a.keys[0].angles[14]==0
+    seek(mut a,24.0)
+    assert a.time==0.5 && a.keys[1].angles[14]==97
+}

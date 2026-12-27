@@ -1,0 +1,16 @@
+{
+  "name": "forge-local",
+  "owner": {
+    "name": "Blood Forge contributors"
+  },
+  "plugins": [
+    {
+      "name": "blood-forge",
+      "source": "./plugins/blood-forge",
+      "description": "Inspect, pose, preview and export local Blood Forge characters through Studio."
+    }
+  ],
+  "metadata": {
+    "description": "Local tools for the Blood Forge character editor."
+  }
+}

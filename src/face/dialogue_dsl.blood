@@ -1,0 +1,182 @@
+namespace forge
+
+priv fn dialogue_commands() -> Vec<str> {
+    ["speech","voice","phoneme","viseme","say","autoblink","microsaccades","look_at","feeling"]
+}
+
+priv fn dialogue_schema() -> str {
+    let out="\"dialogue\":{\"phonemes\":${std.json.encode(phoneme_map())},\"visemes\":${std.json.encode(visemes())},"
+    out.push("\"units\":\"fractional frames, end exclusive\",\"commands\":[")
+    out.push("\"voice Name.wav [fps=30]\",\"speech intensity=1 blend=1.1 lead=0.45 emotion=0.65\",")
+    out.push("\"phoneme start end symbol [strength=1]\",\"viseme start end shape [strength=1]\",")
+    out.push("\"say start M:2 AY1:5\",\"feeling start end emotion=percent ... [fade=4]\",")
+    out.push("\"autoblink first=30 interval=90 duration=6 jitter=0.18 seed=17 strength=1\",")
+    out.push("\"microsaccades interval=12 amplitude=4 seed=23\",\"look_at frame x y z [weight=1]\",")
+    out.push("\"look_at frame left_hand|right_hand|left_foot|right_foot [offset=x,y,z weight=1]\"],")
+    out.push("\"maxCues\":4096,\"maxTargets\":256,\"maxFeelings\":128},")
+    out
+}
+
+priv fn dialogue_frame(expr:str,mut env:Program) -> f32 fails {DslError} {
+    checked_value("frame",scalar(expr,mut env)?,0.0,MAX_FRAME.to_f32())?
+}
+
+priv fn append_phone(mut d:Dialogue,symbol:str,phone:bool,start:f32,end:f32,gain:f32) fails {DslError} {
+    if d.cues.len()>=4096 {fail DslError{message:"at most 4096 speech cues"}}
+    if !d.cues.is_empty() && d.cues[d.cues.len()-1].end>start {
+        fail DslError{message:"speech cues must be chronological and non-overlapping"}
+    }
+    let cue=speech_cue(symbol,phone,start,end,gain)?
+    d.cues.push(move cue)
+    d.end=std.f32.max(d.end,end)
+}
+
+priv fn cue_line(words:Vec<str>,mut d:Dialogue,mut env:Program) fails {DslError} {
+    if words[0]=="say" {
+        if words.len()<3 {fail DslError{message:"expected say start phoneme:duration ..."}}
+        let t=dialogue_frame(words[1],mut env)?
+        for j in 2..words.len() {
+            let pair=words[j].split(":")
+            if pair.len()!=2 {fail DslError{message:"expected phoneme:duration"}}
+            let end=t+scalar(pair[1],mut env)?
+            append_phone(mut d,pair[0],true,t,end,1.0)?
+            t=end
+        }
+        return
+    }
+    if words.len()<4 || words.len()>5 {fail DslError{message:"expected ${words[0]} start end symbol [strength=1]"}}
+    let start=dialogue_frame(words[1],mut env)?
+    let end=dialogue_frame(words[2],mut env)?
+    let gain:f32=1.0
+    if words.len()==5 {
+        let (k,v)=assignment(words[4])?
+        if k!="strength" {fail DslError{message:"expected strength=value"}}
+        gain=scalar(v,mut env)?
+    }
+    append_phone(mut d,words[3],words[0]=="phoneme",start,end,gain)?
+}
+
+priv fn dialogue_seed(n:f32) -> f32 fails {DslError} {
+    if n!=std.f32.floor(n) {fail DslError{message:"seed must be an integer"}}
+    checked_value("seed",n,0.0,1000000.0)?
+}
+
+priv fn dialogue_settings(words:Vec<str>,mut d:Dialogue,mut env:Program) fails {DslError} {
+    let cmd=words[0]
+    if (cmd=="speech" && d.settings) || (cmd=="autoblink" && d.blink.interval!=0.0) ||
+        (cmd=="microsaccades" && d.drift.interval!=0.0) {fail DslError{message:"repeated $cmd declaration"}}
+    if cmd=="autoblink" {d.blink.interval=90.0}
+    if cmd=="microsaccades" {d.drift.interval=12.0}
+    if cmd=="speech" {d.settings=true}
+    let seen:Vec<str>=[]
+    for i in 1..words.len() {
+        let (k,expr)=assignment(words[i])?
+        if seen.contains(k) {fail DslError{message:"duplicate $cmd option $k"}}
+        seen.push(k.clone())
+        let n=scalar(expr,mut env)?
+        if cmd=="speech" {
+            if k=="intensity" {d.lips.intensity=checked_value(k,n,0.0,1.5)?}
+            else if k=="blend" {d.lips.blend=checked_value(k,n,0.0,12.0)?}
+            else if k=="lead" {d.lips.lead=checked_value(k,n,-12.0,12.0)?}
+            else if k=="emotion" {d.lips.emotion=checked_value(k,n,0.0,1.0)?}
+            else {fail DslError{message:"unknown speech option $k"}}
+        } else if cmd=="autoblink" {
+            if k=="first" {d.blink.first=checked_value(k,n,0.0,MAX_FRAME.to_f32())?}
+            else if k=="interval" {d.blink.interval=checked_value(k,n,6.0,3600.0)?}
+            else if k=="duration" {d.blink.duration=checked_value(k,n,2.0,60.0)?}
+            else if k=="jitter" {d.blink.jitter=checked_value(k,n,0.0,0.32)?}
+            else if k=="strength" {d.blink.strength=checked_value(k,n,0.0,1.0)?}
+            else if k=="seed" {d.blink.seed=dialogue_seed(n)?}
+            else {fail DslError{message:"unknown autoblink option $k"}}
+        } else {
+            if k=="interval" {d.drift.interval=checked_value(k,n,2.0,240.0)?}
+            else if k=="amplitude" {d.drift.amplitude=checked_value(k,n,0.0,25.0)?}
+            else if k=="seed" {d.drift.seed=dialogue_seed(n)?}
+            else {fail DslError{message:"unknown microsaccades option $k"}}
+        }
+    }
+    if cmd=="autoblink" && d.blink.duration>d.blink.interval*(1.0-2.0*d.blink.jitter) {
+        fail DslError{message:"autoblink duration exceeds the shortest interval"}
+    }
+}
+
+priv fn target_coord(expr:str,mut env:Program) -> f32 fails {DslError} {
+    checked_value("target coordinate",scalar(expr,mut env)?,-100.0,100.0)?
+}
+
+priv fn focus_line(words:Vec<str>,mut d:Dialogue,mut env:Program) fails {DslError} {
+    if words.len()<3 || d.focus.len()>=256 {fail DslError{message:"look_at requires a target and allows 256 keys"}}
+    let frame=dialogue_frame(words[1],mut env)?
+    if !d.focus.is_empty() && d.focus[d.focus.len()-1].frame>=frame {
+        fail DslError{message:"look_at frames must increase"}
+    }
+    let key=FocusKey{frame,joint:0,point:xyz(0.0,0.0,0.0),weight:1.0}
+    let slot=lookup_id(["left_hand","right_hand","left_foot","right_foot"],words[2])
+    let first:u64=3
+    if slot<4 {key.joint=effector(slot)}
+    else {
+        if words.len()<5 {fail DslError{message:"expected look_at frame x y z or a hand or foot"}}
+        let coords:Vec<f32>=[]
+        for i in 2..5 {coords.push(target_coord(words[i],mut env)?)}
+        key.point=triple(coords,0)
+        first=5
+    }
+    let seen:Vec<str>=[]
+    for i in first..words.len() {
+        let (k,v)=assignment(words[i])?
+        if seen.contains(k) {fail DslError{message:"duplicate look_at option $k"}}
+        seen.push(k.clone())
+        if k=="weight" {key.weight=checked_value(k,scalar(v,mut env)?,0.0,1.0)?}
+        else if k=="offset" && key.joint!=0 {
+            let values=groups(v,44)?
+            if values.len()!=3 {fail DslError{message:"expected offset=x,y,z"}}
+            let coords:Vec<f32>=[]
+            for value in values {coords.push(target_coord(value,mut env)?)}
+            key.point=triple(coords,0)
+        } else {fail DslError{message:"invalid look_at option $k"}}
+    }
+    d.focus.push(key)
+    d.end=std.f32.max(d.end,frame)
+}
+
+priv fn feeling_line(words:Vec<str>,mut plan:FacePlan,mut env:Program) fails {DslError} {
+    if words.len()<4 || plan.dialogue.moods.len()>=128 {fail DslError{message:"expected feeling start end name=weight (maximum 128)"}}
+    let start=dialogue_frame(words[1],mut env)?
+    let end=dialogue_frame(words[2],mut env)?
+    if end<=start {fail DslError{message:"feeling requires start < end"}}
+    let seen:Vec<str>=[]
+    let values=zero_face()
+    let fade:f32=4.0
+    for i in 3..words.len() {
+        let (k,v)=assignment(words[i])?
+        if seen.contains(k) {fail DslError{message:"duplicate feeling option $k"}}
+        seen.push(k.clone())
+        let n=scalar(v,mut env)?
+        if k=="fade" {fade=checked_value(k,n,0.0,600.0)?}
+        else {mix_weight(mut values,k,n,plan)?}
+    }
+    if seen.len()==1 && seen[0]=="fade" {fail DslError{message:"feeling requires a weight"}}
+    saturate_face(mut values)
+    plan.dialogue.moods.push(Feeling{start,end,fade,values:move values})
+    plan.dialogue.end=std.f32.max(plan.dialogue.end,end)
+}
+
+priv fn dialogue_line(words:Vec<str>,mut plan:FacePlan,mut env:Program) fails {DslError} {
+    let cmd=words[0]
+    if cmd=="voice" {
+        if words.len()<2 || words.len()>3 || !words[1].ends_with(".wav") || !symbol_id(words[1][0..words[1].len()-4]) ||
+            !plan.dialogue.voice.is_empty() {fail DslError{message:"expected one sibling voice Name.wav"}}
+        if words.len()==3 {
+            let (key,expr)=assignment(words[2])?
+            let fps=cue_frame(expr,mut env)?
+            if key!="fps" || fps<1 || fps>120 {fail DslError{message:"expected voice Name.wav fps=1..120"}}
+            plan.dialogue.voice_fps=fps
+        }
+        plan.dialogue.voice=words[1].clone()
+    } else if cmd=="look_at" {focus_line(words,mut plan.dialogue,mut env)?}
+    else if cmd=="feeling" {feeling_line(words,mut plan,mut env)?}
+    else if cmd=="phoneme" || cmd=="viseme" || cmd=="say" {cue_line(words,mut plan.dialogue,mut env)?}
+    else {dialogue_settings(words,mut plan.dialogue,mut env)?}
+    plan.enabled=true
+    plan.dialogue.enabled=true
+}

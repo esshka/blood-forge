@@ -1,0 +1,69 @@
+namespace forge
+
+test "all blend shapes affect a closed face under head rotation and preserve the body" {
+    let message=""
+    let code="Forge/3\nname=Iris\nface skull jaw=0.92 height=1.02\nface eyes tilt=-4\nface iris size=1.15\nface lids wing=1.1\nface nose bridge=1.15\nface lips lower=1.12\nface brows arch=0.4\nmarks=freckles\nhaircut=none"
+    let .Some(d)=parse_design(code,mut message) else {assert false
+        return}
+    let b=measure(d.body)
+    let m=actor_mesh(d,b,true)
+    let rest=m.points.clone()
+    let e=new_editor()
+    e.params=d.body.clone()
+    e.physics=false
+    let sim=simulation(m,rest,d.plan.physics)
+    let a=starter_motion(d)
+    a.keys[0].angles[8]=35
+    let rig=skeleton(b,angle_frame(a))
+    let _=solve_contacts(m.weights,rest,mut rig,a)
+    pose_cloth(mut sim,mut m,rest,rig,e,mut a)
+    let base=m.points.clone()
+    assert closed_surface(m)
+    let start=m.morph.first
+    let end=start+m.morph.base.len()
+    assert m.morph.shell>0 && end<=rest.len()
+    for i in 0..FACE_COUNT {
+        a.keys[0].face=zero_face()
+        a.keys[0].face[i]=100.0
+        pose_cloth(mut sim,mut m,rest,rig,e,mut a)
+        assert valid_actor(m,d.colors.len(),rig.len())
+        let moved=false
+        for j in start..end {
+            if length3(sub(base[j],m.points[j]))>0.00001 {moved=true}
+        }
+        assert moved && length3(sub(base[0],m.points[0]))==0.0
+    }
+    a.keys[0].face=zero_face()
+    pose_cloth(mut sim,mut m,rest,rig,e,mut a)
+    for j in start..end {assert length3(sub(base[j],m.points[j]))<0.000001}
+}
+
+test "profile, eyelids and iris stay finite at simultaneous extremes" {
+    for values in ["face skull width=0.88 height=0.93 jaw=0.72 cheeks=0.88\nface eyes width=1.35 spacing=1.16 tilt=22\nface iris shine=0 size=1.35",
+        "face skull depth=1.12 height=1.07 jaw=1.28 chin=1.28\nface eyes height=1.35 spacing=0.84 tilt=-22\nface lids upper=1.8 lower=1.8 wing=0"] {
+        let msg=""
+        let .Some(d)=parse_design("Forge/3\nname=Range\n$values\nexpression 0 laugh=100 wide_left=100 gaze_y=-100 gaze_x=100",mut msg) else {assert false
+            return}
+        let b=measure(d.body)
+        let m=actor_mesh(d,b,true)
+        let rest=m.points.clone()
+        let a=starter_motion(d)
+        let rig=skeleton(b,angle_frame(a))
+        let sim=simulation(m,rest,d.plan.physics)
+        pose_cloth(mut sim,mut m,rest,rig,new_editor(),mut a)
+        assert valid_actor(m,d.colors.len(),rig.len())
+    }
+}
+
+test "changing the skull refits the hair roots and the attached physics axis together" {
+    let msg=""
+    let .Some(d)=parse_design("Forge/3\nname=Iris\nface skull width=1.1 depth=0.94 height=1.06\npart lock\nstrand hair at=8,17,6\nend\ngroom lock",mut msg) else {assert false
+        return}
+    let m=elf_head(d,true)
+    let g=m.guides[0]
+    let root=g.axis[g.axis.len()-1]
+    assert length3(sub(root,xyz(8.8,18.02,5.64)))<0.0001
+    let i=g.first+(g.axis.len()-1)*g.stride
+    assert length3(sub(blend3(m.points[i],m.points[i+5],0.5),root))<0.0001
+    assert !m.creases.is_empty()
+}

@@ -1,0 +1,279 @@
+namespace forge
+
+// Keep source rows aligned when lowering the static character fields to Forge/2.
+// Deferred assemblies refer to compiled components, never generated source code.
+priv struct Assembly { line:u64, words:Vec<str> }
+priv struct Recipe { face:FacePlan, physics:Dynamics, env:Program, fields:Vec<str>, items:Vec<Assembly>, at:str }
+
+priv fn language_schema() -> str {
+    let out="{\"header\":\"Forge/3\",\"extends\":\"forge2\",\"library\":\"Parts/2\","
+    out.push("\"declarations\":[\"param n = 8 in 3..24\",\"let x = expression\",\"fn f(x) = expression\",\"part name(r, n=8)\",\"equip name(12, n=6) head\"],")
+    out.push("\"statements\":[\"let\",\"set\",\"repeat i in start..stop\",\"if\",\"else\",\"translate x y z\",\"rotate axis degrees\",\"scale factor\",\"emit part(args)\",\"end\"],")
+    out.push("\"math\":${std.json.encode(math_names())},\"constants\":[\"pi\",\"tau\"],\"angles\":\"degrees\",")
+    out.push("\"operators\":[\"+\",\"-\",\"*\",\"/\",\"%\",\"==\",\"!=\",\"<\",\"<=\",\">\",\">=\"],")
+    out.push("\"shorthand\":\"crystal material halfWidth halfHeight\",\"override\":\"--param name=value\",\"preset\":\"--preset FILE.params\",")
+    out.push("\"geometry\":{\"extrude\":\"material depth (x y)*3..64\",\"bevel\":\"radius segments (box or extrude block)\",")
+    out.push("\"sweep\":\"material sides (x y z radius)*2..32\",\"mirror\":\"x|y|z block\",")
+    out.push("\"surface\":\"material nu nv open|wrap_u|wrap_v|torus x(u,v) y(u,v) z(u,v) [thickness]\",")
+    out.push("\"boolean\":\"union|subtract|intersect material resolution (10..56) block\",")
+    out.push("\"attach\":\"part(args) socket [at=x,y,z] [gap=cm] [turn=x,y,z] [scale=s] [tint=material]\",")
+    out.push("\"random\":\"random(integerSeed,integerIndex)\",\"noise\":\"noise(integerSeed,x,y)\"},")
+    out.push("\"tailoring\":{\"regions\":${std.json.encode(regions())},\"motifs\":${std.json.encode(motifs())},")
+    out.push("\"commands\":[\"pattern zone material\",\"profile (percent easeCm)*2..12\",\"arc center span\",")
+    out.push("\"layer thicknessCm gapCm\",\"lining material\",\"trim material startPercent endPercent\",")
+    out.push("\"folds count startDepth endDepth twist\",\"hem lift waves\",\"ornament material motif count percent widthCm\",")
+    out.push("\"plates rimMaterial rows columns gapPercent\",\"wear part(args)\"],\"maxPatterns\":24,\"export\":\"--patterns\"},")
+    out.push(dialogue_schema())
+    out.push(face_schema())
+    out.push(hair_schema())
+    out.push(physics_schema())
+    out.push("\"limits\":{\"shapes\":256,\"items\":48,\"repeat\":256,\"depth\":24,\"work\":200000}}")
+    out
+}
+
+priv fn scalar(text:str,mut env:Program) -> f32 fails {DslError} {
+    let f=formula(text,env.names,env.funcs)?
+    evaluate(f,env.globals,env.funcs,mut env.fuel,0)?
+}
+
+priv fn overrides(args:Vec<str>) -> Map<str,f32> fails {DslError} {
+    let values=Map.new<str,f32>()
+    for i in 0..args.len() {
+        if args[i]!="--param" {continue}
+        if i+1>=args.len() {fail DslError{message:"expected --param name=value"}}
+        let (key,raw)=assignment(args[i+1])?
+        let n=std.num.parse_f32(raw) ?? 1.0e20
+        if !std.f32.is_finite(n) || std.f32.abs(n)>1.0e7 {fail DslError{message:"invalid override for $key"}}
+        if values.contains(key) {fail DslError{message:"repeated --param $key"}}
+        values.insert(key.clone(),n)
+    }
+    values
+}
+
+priv fn declare_global(text:str,public:bool,changes:Map<str,f32>,mut env:Program) fails {DslError} {
+    let (key,rhs)=assignment(text)?
+    if env.names.contains(key) {fail DslError{message:"duplicate binding $key"}}
+    if env.names.len()>=128 {fail DslError{message:"too many global bindings"}}
+    let pieces=rhs.split(" in ")
+    if pieces.len()>2 || (!public && pieces.len()>1) {fail DslError{message:"invalid parameter range"}}
+    let value=scalar(pieces[0],mut env)?
+    if public {
+        let n=changes.get(key) ?? value
+        if pieces.len()==2 {
+            let bounds=pieces[1].split("..")
+            if bounds.len()!=2 {fail DslError{message:"expected min..max"}}
+            let low=scalar(bounds[0],mut env)?
+            let high=scalar(bounds[1],mut env)?
+            if high<=low || n<low || n>high || value<low || value>high {
+                fail DslError{message:"$key must be in $low..$high"}
+            }
+            env.controls.push(Dial{key:key.clone(),low,high,initial:value,value:n})
+        }
+        value=n
+        env.params.insert(key.clone(),value)
+    }
+    env.names.push(key.clone())
+    env.globals.push(value)
+}
+
+priv fn numeric_field(key:str) -> bool {
+    body_fields().contains(key) || facial_fields().contains(key) || kit_fields().contains(key)
+}
+
+priv fn static_row(row:str,mut env:Program) -> str fails {DslError} {
+    let eq=row.find("=") ?? row.len()
+    if eq==row.len() {return row.clone()}
+    let field=row[0..eq].trim()
+    if !numeric_field(field) {return row.clone()}
+    let x=scalar(row[eq+1..row.len()],mut env)?
+    if x<0.0 || std.f32.floor(x)!=x {fail DslError{message:"$field requires a nonnegative integer"}}
+    "$field=${x.to_u64()}"
+}
+
+priv fn process_module(rows:Vec<str>,file:str,root:bool,sources:Vec<Source>,changes:Map<str,f32>,
+    mut r:Recipe) fails {DslError} {
+    let line:u64=1
+    while line<rows.len() {
+        let row=rows[line].trim()
+        r.at="$file line ${line+1}"
+        if row.len()>4096 {fail DslError{message:"line exceeds 4096 bytes"}}
+        if !row.is_empty() && !row.starts_with("#") {
+            let words=tokens(row)
+            let keyword=words[0]
+            let rest=row[keyword.len()..row.len()].trim()
+            if keyword=="fn" {define_function(rest,r.at,mut r.env)?}
+            else if keyword=="let" || keyword=="param" {
+                declare_global(rest,keyword=="param",changes,mut r.env)?
+            } else if keyword=="part" {
+                define_component(rows,file,mut line,mut r.env) catch {
+                    DslError{message} => {
+                        r.at="$file line ${line+1}"
+                        fail DslError{message}
+                    }
+                }
+            } else if dialogue_commands().contains(keyword) && (root || keyword=="phoneme" || keyword=="viseme" || keyword=="say" || keyword=="voice") {
+                dialogue_line(groups(row,32)?,mut r.face,mut r.env)?
+            } else if keyword=="emotion" || keyword=="blendshape" || (root && (keyword=="face" || keyword=="blink" || keyword=="expression")) {
+                face_line(groups(row,32)?,mut r.face,mut r.env)?
+            } else if keyword=="fabric" || (root && (keyword=="ribbon" || keyword=="simulate" || keyword=="wind" || keyword=="solver")) {
+                physics_line(groups(row,32)?,r.at,mut r.physics,mut r.env)?
+            } else if !root {fail DslError{message:"Parts/2 allows only param, let, fn, blendshape, emotion, fabric, voice, speech cues and part"}}
+            else if keyword=="use" {
+                if words.len()!=2 || !library_file(words[1]) {fail DslError{message:"expected use Name.parts"}}
+                let id:u64=0
+                while id<sources.len() && sources[id].file!=words[1] {id+=1}
+                if id==sources.len() {fail DslError{message:"missing library ${words[1]}"}}
+                let source=sources[id]
+                let data=no_bom(source.data).lines()
+                if data.is_empty() {fail DslError{message:"empty library ${source.file}"}}
+                if data[0].trim()=="Parts/2" {process_module(data,source.file,false,sources,changes,mut r)?}
+                else {r.fields[line]=row.clone()}
+            } else if keyword=="groom" || keyword=="wear" || keyword=="equip" || keyword=="attach" {
+                let fields=groups(row,32)?
+                if keyword=="wear" || keyword=="groom" {
+                    if fields.len()!=2 {fail DslError{message:"expected $keyword part(args)"}}
+                } else if fields.len()<3 || !sockets().contains(fields[2]) {fail DslError{message:"expected equip or attach followed by part(args) socket"}}
+                if r.items.len()>=48 {fail DslError{message:"more than 48 attachments"}}
+                r.items.push(Assembly{line:line+1,words:move fields})
+            } else {r.fields[line]=static_row(row,mut r.env)?}
+        }
+        line+=1
+    }
+}
+
+priv fn mount_options(words:Vec<str>,name:str,mut env:Program) -> Vec<str> fails {DslError} {
+    let fields:Vec<str>=[words[0].clone(),name.clone(),words[2].clone()]
+    for i in 3..words.len() {
+        let (key,value)=assignment(words[i])?
+        if key=="tint" {fields.push(words[i].clone())
+            continue}
+        if key!="turn" && key!="at" && key!="scale" && key!="gap" {fail DslError{message:"invalid mount option $key"}}
+        let parts=groups(value,44)?
+        let numbers:Vec<str>=[]
+        for expr in parts {
+            let n=scalar(expr,mut env)?
+            numbers.push("$n")
+        }
+        fields.push("$key=${std.text.join(numbers,",")}")
+    }
+    fields
+}
+
+priv fn assemble_program(mut r:Recipe,mut d:Design) fails {DslError} {
+    for ribbon in r.physics.ribbons {
+        if !d.plan.paints.contains(ribbon.paint) {
+            r.at=ribbon.source.clone()
+            fail DslError{message:"unknown ribbon paint ${ribbon.paint}"}
+        }
+    }
+    for zone in r.face.paints.keys_view() {
+        let color=r.face.paints.get(zone) ?? ""
+        if !d.plan.paints.contains(color) {fail DslError{message:"unknown $zone color $color"}}
+    }
+    d.plan.face=r.face.clone()
+    if d.plan.face.enabled {
+        let portrait=make_portrait(d.plan)
+        d.plan.portrait=move portrait
+    }
+    d.plan.physics=r.physics.clone()
+    d.plan.procedural=true
+    d.plan.controls=r.env.controls.clone()
+    d.plan.params=r.env.params.clone()
+    for part in r.env.parts {
+        for old in d.plan.library {
+            if old.name==part.name {fail DslError{message:"part name conflict ${part.name}"}}
+        }
+        d.plan.components.push(part.name.clone())
+        for cmd in part.code {
+            if !cmd.label.is_empty() && (!opens_block(cmd.kind) || solid_op(cmd.kind) || cmd.kind=="pattern") && !d.plan.paints.contains(cmd.label) {
+                r.at=cmd.source.clone()
+                fail DslError{message:"unknown material ${cmd.label}"}
+            }
+        }
+    }
+    let left=d.options[BOW]!=0
+    let right=false
+    for item in r.items {
+        r.at="recipe line ${item.line}"
+        let sig=signature(item.words[1])?
+        if item.words[0]=="wear" || item.words[0]=="groom" {
+            let id=component_id(r.env.parts,sig.name)?
+            let args=bind_args(sig,r.env.parts[id],r.env.names,r.env.funcs)?
+            let budget=r.env.fuel
+            let part=instantiate(r.env,id,args,d.plan.paints,mut budget)?
+            r.env.fuel=budget
+            if item.words[0]=="groom" {
+                if part.layers.is_empty() {fail DslError{message:"groom requires a hair component"}}
+                add_groom(mut d.plan.layers,part.layers,r.physics)?
+                continue
+            }
+            if part.patterns.is_empty() {fail DslError{message:"wear requires a pattern component"}}
+            if d.plan.patterns.len()+part.patterns.len()>24 {fail DslError{message:"at most 24 patterns per outfit"}}
+            for p in part.patterns {d.plan.patterns.push(p.clone())}
+            continue
+        }
+        let options=mount_options(item.words,sig.name,mut r.env)?
+        let socket=item.words[2]
+        if (socket=="left_hand" && left) || (socket=="right_hand" && right) {
+            fail DslError{message:"multiple weapons on $socket"}
+        }
+        if socket=="left_hand" {left=true}
+        if socket=="right_hand" {right=true}
+        let err=""
+        if d.plan.components.contains(sig.name) {
+            let id=component_id(r.env.parts,sig.name)?
+            let args=bind_args(sig,r.env.parts[id],r.env.names,r.env.funcs)?
+            let budget=r.env.fuel
+            let part=instantiate(r.env,id,args,d.plan.paints,mut budget)?
+            r.env.fuel=budget
+            if !part.layers.is_empty() {fail DslError{message:"use groom for hair components"}}
+            if !part.patterns.is_empty() {fail DslError{message:"use wear for pattern components"}}
+            let index=d.plan.library.len()
+            d.plan.library.push(move part)
+            err=mount_resolved(options,index,mut d.plan)
+        } else {
+            if !sig.args.is_empty() {fail DslError{message:"unknown parametric part ${sig.name}"}}
+            err=read_mount(options,mut d.plan)
+        }
+        if !err.is_empty() {fail DslError{message:err}}
+    }
+    if !d.plan.layers.is_empty() {
+        let mesh=make_groom(d.plan,mut r.at)?
+        if mesh.points.len()>r.env.fuel {fail DslError{message:"hair exceeds geometry budget"}}
+        r.env.fuel-=mesh.points.len()
+        d.plan.groom=move mesh
+    }
+}
+
+priv fn procedural(text:str,sources:Vec<Source>,args:Vec<str>,mut problem:str) -> Option<Design> {
+    let rows=no_bom(text).lines()
+    problem="expected Forge/3"
+    if rows.is_empty() || rows[0].trim()!="Forge/3" {return .None}
+    let changes=overrides(args) catch {DslError{message} => {problem=message
+        return .None}}
+    let recipe=Recipe{face:face_plan(),physics:dynamics(),env:program(),fields:Vec.filled<str>(rows.len(),""),items:[],at:"recipe"}
+    recipe.fields[0]="Forge/2"
+    process_module(rows,"recipe",true,sources,changes,mut recipe) catch {
+        DslError{message} => {problem="${recipe.at} $message"
+            return .None}
+    }
+    for key in changes.keys_view() {
+        problem="undeclared parameter $key"
+        if !recipe.env.params.contains(key) {return .None}
+    }
+    let has_outfit=false
+    let wears=false
+    for item in recipe.items {if item.words[0]=="wear" {wears=true}}
+    for row in recipe.fields {
+        if row.starts_with("outfit") && row.split("=")[0].trim()=="outfit" {has_outfit=true}
+    }
+    if wears && !has_outfit {recipe.fields.push("outfit=tailored")}
+    let static=std.text.join(recipe.fields,"\n")
+    let .Some(d)=legacy_design(static,sources,mut problem) else {return .None}
+    assemble_program(mut recipe,mut d) catch {
+        DslError{message} => {problem="${recipe.at} $message"
+            return .None}
+    }
+    problem=""
+    .Some(move d)
+}

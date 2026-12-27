@@ -1,0 +1,48 @@
+name: Windows build and release checks
+on:
+  push:
+    branches: [main, public]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install the pinned Blood toolchain
+        run: |
+          $bin = .\scripts\ci-blood.ps1
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Check sources, run tests, lint and build
+        run: .\build.ps1
+      - name: Verify the character, guides and MCP tools
+        run: |
+          .\scripts\check-workshop.ps1
+          node integrations/test.mjs
+      - name: Package and verify both archives
+        run: .\scripts\release.ps1 -SkipBuild
+      - name: Save verified release files
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: blood-forge-${{ github.sha }}
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0

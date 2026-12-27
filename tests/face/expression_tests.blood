@@ -1,0 +1,85 @@
+namespace forge
+
+test "face tracks have independent curves, auto keys, undo and clip compatibility" {
+    let a=new_motion()
+    let e=new_editor()
+    let legacy=pack_motion(a)
+    assert legacy.starts_with("ForgePose/3")
+    a.keys[1].face=emotion_pose(7)
+    a.keys[0].curves[FACE_START]=ease(1)
+    a.keys[1].face[6]= -64.0
+    seek(mut a,12.0)
+    assert face_frame(a)[0]==25.0 && face_frame(a)[1]==0.0
+    let rig=skeleton(measure(defaults()),angle_frame(a))
+    auto_key(mut a,rig)
+    assert a.keys[1].face[0]==25.0
+    let data=pack_motion(a)
+    assert data.starts_with("ForgePose/4")
+    assert parse_motion(data.replace("ForgePose/4","AoiPose/4")).is_some()
+    let .Some(copy)=parse_motion(data) else {assert false
+        return}
+    assert pack_motion(copy)==data
+    assert parse_motion(data.replace("-64.0","-164.0")).is_none()
+    checkpoint(mut e,a)
+    set_channel(mut a,FACE_START+6,-200)
+    assert a.keys[1].face[6]== -100.0
+    history(mut e,mut a,false)
+    assert pack_motion(a)==data
+    let .Some(old)=parse_motion(legacy) else {assert false
+        return}
+    assert !facial_clip(old) && pack_motion(old)==legacy
+}
+
+test "expressions combine named poses with independent blink and body timing" {
+    let src="Forge/3\nname=Rin\nparam weight = 80 in 0..100\nface eyes tilt=4\nblendshape smirk smile_left=weight\nemotion sly smirk=100 gaze_x=-20\nexpression 0 neutral=100 curve=line\nexpression 90 sly=100\nblink 42 duration=6 side=right"
+    let msg=""
+    let .Some(d)=parse_design(src,mut msg) else {assert false
+        return}
+    let a=starter_motion(d)
+    assert a.keys.len()==5
+    seek(mut a,45.0)
+    let v=face_frame(a)
+    assert v[0]==0.0 && v[1]==100.0 && v[16]==40.0 && v[6]== -10.0
+    let rig=skeleton(measure(d.body),angle_frame(a))
+    assert author_blends(["--blend","jaw_open=17"],d,mut a,rig).is_empty()
+    assert face_frame(a)[20]==17.0 && face_frame(a)[16]==40.0
+    assert !author_blends(["--blend","gaze_y=bad"],d,mut a,rig).is_empty()
+    assert face_report(d.plan.face,a,empty_performance()).contains("smile_left")
+    seek(mut a,48.0)
+    assert face_frame(a)[1]==0.0
+}
+
+test "malformed face or animation commands carry line diagnostics" {
+    for row in ["face eyes tilt=24","face skull chin=0.2","face iris color=ghost","face lips width=1 width=1",
+        "expression 2 bad=3","expression 0 happy=101","blink 2 duration=1","blink 1 side=third",
+        "expression 5 angry=75\nexpression 5 sad=90","blink 1\nblink 3","emotion happy smile_left=20"] {
+        let msg=""
+        let d=parse_design("Forge/3\nname=Test\n$row",mut msg)
+        assert d is .None && msg.contains("line")
+    }
+}
+
+test "face sliders, custom curves and cue replacement preserve adjacent channels and history" {
+    let e=new_editor()
+    e.line.local=true
+    let a=new_motion()
+    a.group=4
+    a.selected=HEAD
+    control(mut a,1330,row_pos(4,1),true,true,false)
+    assert selected_channel(a)==FACE_START+1 && a.keys[0].face[1]==100.0
+    assert a.keys[0].face[0]==0.0 && a.keys[0].angles[1]==0
+    graph_input(mut e,mut a,382,880,true)
+    graph_input(mut e,mut a,332,814,false)
+    assert a.keys[0].curves[FACE_START+1].mode==3
+    let prior=pack_motion(a)
+    let plan=face_plan()
+    plan.cues.push(ExpressionCue{frame:12,values:emotion_pose(4),curve:0})
+    apply_expression_cues(mut e,mut a,plan)
+    seek(mut a,12.0)
+    assert face_frame(a)[20]==92.0
+    history(mut e,mut a,false)
+    assert pack_motion(a)==prior && a.group==4 && selected_channel(a)==FACE_START+1
+    a.group=6
+    control(mut a,1165,row_pos(6,4),true,true,false)
+    assert a.keys[0].face[20]==50.0 && track_name(a)=="Jaw open"
+}

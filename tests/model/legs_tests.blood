@@ -1,0 +1,15 @@
+namespace forge
+
+test "the knee has a projecting patella and mirrored calf contours" {
+    let m=empty_mesh()
+    let r=sec(0.0,51.36,0.0,4.3,4.5)
+    let knee=leg_section(mut m,r,51.36,1.0)
+    assert m.points[knee[0]].z>5.1 && m.points[knee[16]].z> -4.1
+    let a=leg_section(mut m,r,39.0,1.0)
+    let b=leg_section(mut m,r,39.0,-1.0)
+    for i in 0..32 {
+        let p=m.points[a[i]]
+        let q=m.points[b[(32-i)%32]]
+        assert std.f32.abs(p.x+q.x)<0.0001 && std.f32.abs(p.z-q.z)<0.0001
+    }
+}

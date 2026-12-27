@@ -1,0 +1,24 @@
+namespace forge
+
+test "profile validates length, numbers and ranges before applying" {
+    let p = defaults()
+    let .Some(v) = read_profile(pack_profile(p)) else { assert false
+        return }
+    assert pack_profile(v)==pack_profile(p)
+    assert read_profile(pack_profile(p).replace("ForgeProfile/1","Aoi/1")).is_some()
+    assert read_profile("Aoi/1\n170\n").is_none()
+    assert read_profile(pack_profile(p).replace("170","200")).is_none()
+    assert read_profile(pack_profile(p).replace("170","abc")).is_none()
+}
+
+test "mouse capture changes only selected parameter, clips and releases" {
+    let e = new_editor()
+    assert slider(mut e,1000,slider_y(3),true,true)
+    assert e.params[3]==minima()[3]
+    assert slider(mut e,1800,slider_y(0),false,true)
+    assert e.params[3]==maxima()[3] && e.params[0]==170
+    assert !slider(mut e,1020,slider_y(3),false,false)
+    assert e.drag == -1
+    assert reset_one(mut e,1020,slider_y(3))
+    assert e.params[3]==100
+}

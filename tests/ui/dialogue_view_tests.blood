@@ -1,0 +1,15 @@
+namespace forge
+
+test "speech lane seeks fractional phonemes while keeping pose keys independent" {
+    let d=dialogue()
+    d.enabled=true
+    d.voice="Sample.wav"
+    d.cues.push(speech_cue("AE",true,10.0,14.0,1.0)?)
+    let a=blank_motion()
+    let e=new_editor()
+    let x=speech_x(e,a,11.0)
+    assert speech_click(mut e,mut a,d,x,617)
+    assert std.f32.abs(cursor(a)-11.55)<0.001 && a.keys.len()==1
+    assert speech_click(mut e,mut a,d,230,580) && !e.dialogue
+    assert speech_click(mut e,mut a,d,400,580) && e.muted
+}

@@ -1,0 +1,28 @@
+namespace forge
+
+test "live reload keeps the actor and pose when a sibling library breaks" {
+    provide {std.sys.MemFs} {
+        let path="/Scout.forge"
+        std.sys.write_text(path,"Forge/2\nname=Scout\nuse Kit.parts\nheight=183\nequip pin head")?
+        std.sys.write_text("/Kit.parts","Parts/1\npart pin\ngem jewel 2 3 1 1 4\nend")?
+        let e=new_editor()
+        e.actor="Scout"
+        let d=base_design()
+        let a=new_motion()
+        seek(mut a,23.0)
+        let clip=pack_motion(a)
+        assert reload_design(path,[],mut d,mut e,mut a)
+        assert e.params[0]==183 && d.plan.items.len()==1
+        let first=actor_mesh(d,measure(e.params),true)
+        std.sys.write_text("/Kit.parts","Parts/1\npart pin\nrod broken\nend")?
+        assert !reload_design(path,[],mut d,mut e,mut a)
+        assert e.notice.contains("Kit.parts line 3") && e.params[0]==183
+        assert d.plan.library[0].shapes[0].kind=="gem"
+        std.sys.write_text("/Kit.parts","Parts/1\npart pin\nbox gold 2 3 1 1 4 1\nend")?
+        assert reload_design(path,[],mut d,mut e,mut a)
+        assert actor_mesh(d,measure(e.params),true).points.len()!=first.points.len()
+        std.sys.write_text(path,"Forge/2\nname=Other")?
+        assert !reload_design(path,[],mut d,mut e,mut a) && d.name=="Scout"
+        assert pack_motion(a)==clip
+    }
+}

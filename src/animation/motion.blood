@@ -1,0 +1,177 @@
+namespace forge
+
+// Ordered, frame-addressed keys. Angles are offsets in degrees from the generated bind pose.
+priv struct Motion {
+    channel:u64
+    // Four world targets per key followed by two clip-wide floor anchors.
+    pins:Vec<Goal>, residual:f32, duration:u64, fps:u64, play_mode:u64
+    keys:Vec<Keyframe>, active:u64, time:f32, direction:f32, speed:u64, playing:bool
+    group:u64, side:u64, finger:u64, mirror:bool, overlay:bool, selected:u64
+    drag:i32, dirty:bool
+}
+
+priv fn neutral() -> Vec<i32> {Vec.filled<i32>(CHANNELS,0)}
+
+priv fn limits(i:u64) -> (i32,i32) {
+    if i>=FACE_START {return (shape_low(i-FACE_START),100)}
+    if i<10 {
+        let low:[i32;10]=[-180,-28,-24,-38,-60,-40,-30,-42,-75,-35]
+        let high:[i32;10]=[180,38,24,55,60,40,35,42,75,35]
+        return (low[i],high[i])
+    }
+    let c=(i-10)%35
+    if c<15 {
+        let low:[i32;15]=[-12,-48,-12,-85,-8,-90,-74,-38,-42,-15,-65,0,-50,-32,-30]
+        let high:[i32;15]=[26,145,128,85,126,90,72,38,116,75,65,141,45,32,56]
+        return (low[c],high[c])
+    }
+    if c>=30 { return (-18,18) }
+    if c>=27 { return (-18,43) }
+    let min:[i32;12]=[-24,-20,-12,-32,-28,-16,-39,-34,-20,-44,-38,-22]
+    let max:[i32;12]=[63,74,55,55,66,51,48,60,47,43,56,45]
+    (min[c-15],max[c-15])
+}
+
+priv fn grip(mut key:Vec<i32>,side:u64,amount:i32) {
+    let k=10+side*35
+    for i in 0..15 {
+        let (lo,hi)=limits(k+15+i)
+        key[k+15+i]=if amount==0 {0} else if amount<0 {lo} else {hi*amount/100}
+    }
+    for f in 0..5 {
+        let spread:[i32;5]=[6,1,-4,-10,8]
+        key[k+30+f]=if amount<0 {spread[f]} else {0}
+    }
+}
+
+priv fn preset(id:u64) -> Vec<i32> {
+    let p=neutral()
+    if id==1 {
+        // A greeting with the elbow pointing out, palm raised.
+        p[4]= -9
+        p[8]=14
+        p[9]=6
+        p[10]=8
+        p[11]=16
+        p[12]=46
+        p[13]= -70
+        p[14]=97
+        p[15]= -12
+        p[16]= -12
+        p[49]=12
+        grip(mut p,0,-1)
+    }
+    if id==2 {
+        p[3]=12
+        p[4]=17
+        p[7]= -12
+        p[8]= -13
+        for s in 0..2 {
+            let k=10+s*35
+            p[k+1]=if s==0 {38} else {26}
+            p[k+2]= -5
+            p[k+3]=28
+            p[k+4]=106
+            p[k+9]=6
+            grip(mut p,s,82)
+        }
+    }
+    if id==3 {
+        p[3]=14
+        p[4]= -14
+        p[7]= -9
+        p[8]=14
+        p[11]= -36
+        p[14]=61
+        p[18]=57
+        p[21]=68
+        p[22]= -19
+        p[46]=40
+        p[48]=19
+        p[49]=85
+        p[53]= -14
+        p[56]=32
+        p[57]= -28
+        grip(mut p,0,44)
+        grip(mut p,1,44)
+    }
+    if id==4 {
+        p[3]=36
+        p[7]= -29
+        for s in 0..2 {
+            let k=10+s*35
+            p[k+1]=87
+            p[k+4]=22
+            p[k+8]=57
+            p[k+9]=7
+            p[k+11]=92
+            p[k+12]=35
+        }
+    }
+    p
+}
+
+priv fn new_motion() -> Motion {
+    Motion {pins:Vec.filled(2,no_goal()),duration:48,fps:30,play_mode:0,residual:0.0,keys:[keyframe(0,neutral()),keyframe(48,preset(1))],active:0,time:0.0,direction:1.0,speed:1,playing:false,
+        channel:14,group:1,side:0,finger:0,mirror:false,overlay:false,selected:8,drag: -1,dirty:true}
+}
+
+priv fn set_channel(mut a:Motion,i:u64,n:i32) {
+    let (low,high)=limits(i)
+    let value=std.num.clamp(n,low,high)
+    if i>=FACE_START {
+        a.keys[a.active].face[i-FACE_START]=value.to_f32()
+        let k=a.active
+        select_key(mut a,k)
+        return
+    }
+    a.keys[a.active].angles[i]=value
+    if a.mirror && i>=10 {
+        let partner=if i<45 {i+35} else {i-35}
+        a.keys[a.active].angles[partner]=value
+    }
+    let index=a.active
+    select_key(mut a,index)
+}
+
+priv fn parse_legacy(text:str) -> Option<Motion> {
+    let rows=text.trim().lines()
+    let start=2*CHANNELS+3
+    if rows.len()<start {return .None}
+    let legacy=rows[0].trim()=="AoiPose/1"
+    if legacy && rows.len()!=start {return .None}
+    if !legacy && (rows[0].trim()!="AoiPose/2" || rows.len()!=start+50) {return .None}
+    let active=std.num.parse_u64(rows[1].trim()) ?? 2
+    let speed=std.num.parse_u64(rows[2].trim()) ?? 3
+    if active>1 || speed>2 {return .None}
+    let a=new_motion()
+    for i in 0..(2*CHANNELS) {
+        let (lo,hi)=limits(i%CHANNELS)
+        let x=std.num.parse_i64(rows[i+3].trim()) ?? 1000
+        if x<lo.to_i64() || x>hi.to_i64() {return .None}
+        a.keys[i/CHANNELS].angles[i%CHANNELS]=x.to_i32()
+    }
+    if !legacy {
+        for i in 0..10 {
+            let k=start+5*i
+            let on=std.num.parse_u64(rows[k].trim()) ?? 2
+            if on>1 {return .None}
+            let values:Vec<f32>=[]
+            for j in 1..5 {
+                let v=std.num.parse_f32(rows[k+j].trim()) ?? 1000.0
+                let bound:f32=if j==4 {180.0} else {5.0}
+                if !std.f32.is_finite(v) || std.f32.abs(v)>bound {return .None}
+                values.push(v)
+            }
+            let g=Goal{enabled:on==1,p:xyz(values[0],values[1],values[2]),angle:values[3]}
+            if i>=8 {a.pins[i-8]=g} else {a.keys[i/4].targets[i%4]=g}
+        }
+    }
+    a.speed=speed
+    select_key(mut a,active)
+    .Some(move a)
+}
+
+priv fn clear_targets(mut a:Motion,key:u64) {
+    for i in 0..4 {a.keys[key].targets[i]=no_goal()}
+}

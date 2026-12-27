@@ -1,0 +1,79 @@
+namespace forge
+
+// Endpoints 0/1 are the left/right wrists, 2/3 the ankles. World units are metres.
+priv fn effector(slot:u64) -> u64 {
+    let ids:[u64;4]=[9,32,27,50]
+    ids[slot]
+}
+
+priv fn dot3(a:Point,b:Point) -> f32 {a.x*b.x+a.y*b.y+a.z*b.z}
+priv fn length3(a:Point) -> f32 {std.f32.sqrt(dot3(a,a))}
+priv fn reject_axis(v:Point,axis:Point) -> Point {sub(v,times(axis,dot3(v,axis)))}
+
+priv fn perpendicular(axis:Point) -> Point {
+    let helper=if std.f32.abs(axis.x)<0.8 {xyz(1.0,0.0,0.0)} else {xyz(0.0,0.0,1.0)}
+    unit(cross(axis,helper))
+}
+
+// Shortest rotation with a deterministic half-turn axis at the antipode.
+priv fn swing(from:Point,to:Point) -> Rotation {
+    let a=unit(from)
+    let b=unit(to)
+    let v=cross(a,b)
+    let w=1.0+dot3(a,b)
+    let magnitude=std.f32.sqrt(w*w+dot3(v,v))
+    if magnitude<0.000001 {return turn(perpendicular(a),180.0)}
+    Rotation{x:v.x/magnitude,y:v.y/magnitude,z:v.z/magnitude,w:w/magnitude}
+}
+
+priv fn reach(rig:Vec<Bone>,id:u64) -> f32 {
+    length3(sub(rig[id-1].rest,rig[id-2].rest))+length3(sub(rig[id].rest,rig[id-1].rest))
+}
+
+priv fn orient(mut b:Bone,origin:Point,destination:Point,delta:Rotation) {
+    b.pivot=plus(destination,rotate(delta,sub(b.pivot,origin)))
+    b.tip=plus(destination,rotate(delta,sub(b.tip,origin)))
+    b.rotation=compose(delta,b.rotation)
+}
+
+priv fn inverse(q:Rotation) -> Rotation {Rotation{x: -q.x,y: -q.y,z: -q.z,w:q.w}}
+
+// Transport the FK bend direction to the requested axis before applying swivel.
+// Using a consistent pole avoids left/right flips as a limb approaches extension.
+priv fn two_link(mut rig:Vec<Bone>,slot:u64,target:Point,swivel:f32) -> f32 {
+    let id=effector(slot)
+    let root=rig[id-2].pivot
+    let mid=rig[id-1].pivot
+    let end=rig[id].pivot
+    let upper=sub(mid,root)
+    let lower=sub(end,mid)
+    let a=length3(upper)
+    let b=length3(lower)
+    let axis=unit(sub(end,root))
+    let delta=sub(target,root)
+    let distance=length3(delta)
+    let direction=if distance<0.000001 {axis} else {times(delta,1.0/distance)}
+    // Avoid folding through the joint. Maximum flexion includes the rest bend.
+    let limit:f32=if slot<2 { -0.78 } else { -0.85 }
+    let minimum=std.f32.sqrt(a*a+b*b+2.0*a*b*limit)
+    let d=std.num.clamp(distance,minimum,a+b)
+    let along=(a*a-b*b+d*d)/(2.0*d)
+    let radius=std.f32.sqrt(std.f32.max(0.0,a*a-along*along))
+    let transport=swing(axis,direction)
+    let twist=turn(direction,swivel)
+    let frame=compose(twist,transport)
+    let reference=rotate(rig[id-2].rotation,xyz(0.0,0.0,if slot<2 { -1.0 } else {1.0}))
+    let pole=reject_axis(upper,axis)
+    if length3(pole)<0.0001 || dot3(pole,reference)<0.0 {pole=reject_axis(reference,axis)}
+    if length3(pole)<0.0001 {pole=perpendicular(axis)}
+    let outward=rotate(frame,unit(pole))
+    let elbow=plus(root,plus(times(direction,along),times(outward,radius)))
+    let goal=plus(root,times(direction,d))
+    let first=compose(swing(rotate(frame,upper),sub(elbow,root)),frame)
+    let second=compose(swing(rotate(frame,lower),sub(goal,elbow)),frame)
+    orient(mut rig[id-2],root,root,first)
+    orient(mut rig[id-1],mid,elbow,second)
+    let stop=id+if slot<2 {16} else {2}
+    for j in id..stop {orient(mut rig[j],end,goal,second)}
+    length3(sub(target,goal))
+}

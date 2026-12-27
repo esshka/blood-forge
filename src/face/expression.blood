@@ -1,0 +1,80 @@
+namespace forge
+
+// Keep the original 80 FK, four IK and master curve IDs stable on disk.
+priv const FACE_START:u64=85
+priv const FACE_COUNT:u64=24
+priv const TRACK_COUNT:u64=109
+
+priv fn shape_names() -> Vec<str> {
+    ["blink_left","blink_right","wide_left","wide_right","squint_left","squint_right","gaze_x","gaze_y",
+     "brow_up_left","brow_up_right","brow_down_left","brow_down_right","brow_inner","brow_outer","cheek_left","cheek_right",
+     "smile_left","smile_right","frown_left","frown_right","jaw_open","pucker","lip_upper","lip_lower"]
+}
+
+priv fn shape_labels() -> Vec<str> {
+    ["Blink L","Blink R","Wide L","Wide R","Squint L","Squint R","Gaze X","Gaze Y",
+     "Brow up L","Brow up R","Brow down L","Brow down R","Inner lift","Outer lift","Cheek L","Cheek R",
+     "Smile L","Smile R","Frown L","Frown R","Jaw open","Pucker","Upper lip","Lower lip"]
+}
+
+priv fn zero_face() -> Vec<f32> {Vec.filled<f32>(FACE_COUNT,0.0)}
+
+priv fn shape_low(i:u64) -> i32 {if i==6 || i==7 { -100 } else {0}}
+
+priv fn key_value(k:Keyframe,id:u64) -> f32 {
+    if id>=FACE_START {k.face[id-FACE_START]} else {k.angles[id].to_f32()}
+}
+
+priv fn face_frame(a:Motion) -> Vec<f32> {
+    let s=interval(a,cursor(a))
+    let result=zero_face()
+    for i in 0..FACE_COUNT {result[i]=sample_angle(a,s,FACE_START+i)}
+    result
+}
+
+priv fn expression_names() -> Vec<str> {
+    ["neutral","happy","sad","angry","surprise","laugh","worry","wink"]
+}
+
+priv fn pair_shape(mut v:Vec<f32>,i:u64,n:f32) {
+    v[i]=n
+    v[i+1]=n
+}
+
+priv fn emotion_pose(id:u64) -> Vec<f32> {
+    let v=zero_face()
+    if id==1 || id==5 {
+        pair_shape(mut v,16,96.0)
+        pair_shape(mut v,14,80.0)
+        pair_shape(mut v,4,if id==5 {78.0} else {24.0})
+        pair_shape(mut v,8,25.0)
+        v[20]=if id==5 {91.0} else {16.0}
+        if id==5 {pair_shape(mut v,0,100.0)}
+    } else if id==2 || id==6 {
+        pair_shape(mut v,18,if id==2 {91.0} else {34.0})
+        pair_shape(mut v,4,if id==2 {38.0} else {8.0})
+        v[12]=100.0
+        v[7]=if id==2 {-45.0} else {19.0}
+        if id==6 {v[20]=32.0
+            v[21]=46.0}
+    } else if id==3 {
+        pair_shape(mut v,10,100.0)
+        pair_shape(mut v,4,55.0)
+        pair_shape(mut v,18,80.0)
+        v[13]=63.0
+        v[22]=36.0
+    } else if id==4 {
+        pair_shape(mut v,8,88.0)
+        pair_shape(mut v,2,100.0)
+        v[20]=92.0
+        v[21]=76.0
+    } else if id==7 {
+        v[0]=100.0
+        v[9]=65.0
+        v[14]=80.0
+        v[16]=97.0
+        v[17]=57.0
+        v[20]=21.0
+    }
+    v
+}

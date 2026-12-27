@@ -1,0 +1,46 @@
+namespace forge
+
+test "a new clip starts at rest on frame zero and accepts a later pose" {
+    let a=blank_motion()
+    assert a.keys.len()==1 && a.keys[0].frame==0 && a.duration==90
+    for value in angle_frame(a) {assert value==0.0}
+    seek(mut a,30.0)
+    let rig=skeleton(measure(defaults()),angle_frame(a))
+    auto_key(mut a,rig)
+    set_channel(mut a,14,100)
+    assert a.keys.len()==2 && a.keys[1].frame==30
+    seek(mut a,15.0)
+    assert angle_frame(a)[14]==50.0
+}
+
+test "key clipboard, retiming and undo preserve the clip and its IK targets" {
+    let a=demo_motion()
+    let e=new_editor()
+    a.keys[1].targets[1]=Goal{enabled:true,p:xyz(0.1,1.0,0.2),angle:18.0}
+    copy_pose(mut e,a)
+    seek(mut a,43.0)
+    paste_pose(mut e,mut a)
+    assert a.keys.len()==6 && a.keys[2].frame==43 && a.keys[2].targets[1].enabled
+    history(mut e,mut a,false)
+    assert a.keys.len()==5
+    history(mut e,mut a,true)
+    assert a.keys.len()==6
+    zoom_time(mut e,a,484,1.0)
+    assert tick_frame(e,a,tick_x(e,a,54.0))==54
+}
+
+test "inserting on an eased interval keeps the sampled track within angle rounding" {
+    let a=demo_motion()
+    let old=a.clone()
+    seek(mut a,37.0)
+    let rig=skeleton(measure(defaults()),angle_frame(a))
+    auto_key(mut a,rig)
+    assert a.keys.len()==6 && a.keys[a.active].frame==37
+    for f in 26..52 {
+        let s=interval(a,f.to_f32())
+        let original=interval(old,f.to_f32())
+        for ch in 0..CHANNELS {
+            assert std.f32.abs(sample_angle(a,s,ch)-sample_angle(old,original,ch))<0.501
+        }
+    }
+}

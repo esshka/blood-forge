@@ -1,0 +1,16 @@
+namespace forge
+
+test "onion neighbours exclude the playhead and stop at the boundaries" {
+    let e=new_editor()
+    e.line.onion=true
+    let a=demo_motion()
+    assert ghost_frame(e,a,false)==0.0 && ghost_frame(e,a,true)==51.0
+    seek(mut a,50.0)
+    assert ghost_frame(e,a,false)==26.0 && ghost_frame(e,a,true)==51.0
+    e.line.step=3
+    assert ghost_frame(e,a,false)==44.0 && ghost_frame(e,a,true)==56.0
+    seek(mut a,0.0)
+    assert ghost_frame(e,a,false)<0.0
+    seek(mut a,108.0)
+    assert ghost_frame(e,a,true)<0.0
+}

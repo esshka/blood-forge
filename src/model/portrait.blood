@@ -1,0 +1,103 @@
+namespace forge
+
+// Sculpt the features in a flat plane, then wrap the complete patch over the cheek.
+priv fn features(mut head:Mesh) {
+    let patch = empty_mesh()
+    for i in 0..2 {
+        let s:f32 = 2.0*i.to_f32()-1.0
+        let x = 3.84*s
+        let a = 0.094*s
+        oval(mut patch,xyz(x,9.0,0.06),xyz(2.41,1.41,0.132),a,INK)
+        oval(mut patch,xyz(x,8.87,0.16),xyz(2.31,1.29,0.127),a,SNOW)
+        oval(mut patch,xyz(x,8.99,0.275),xyz(1.24,1.382,0.115),a,INK)
+        oval(mut patch,xyz(x,8.89,0.388),xyz(1.022,1.177,0.052),a,IRIS)
+        oval(mut patch,xyz(x,9.22,0.455),xyz(0.628,0.877,0.045),a,INK)
+        oval(mut patch,xyz(x-0.456,9.54,0.517),xyz(0.305,0.295,0.079),a,SNOW)
+        oval(mut patch,xyz(x+0.385,8.26,0.496),xyz(0.217,0.162,0.056),a,ICE)
+        oval(mut patch,xyz(x,10.13,0.482),xyz(2.47,0.265,0.086),a,INK)
+        oval(mut patch,xyz(6.09*s,10.11,0.4),xyz(0.71,0.185,0.08),0.51*s,INK)
+        oval(mut patch,xyz(x,11.85,0.16),xyz(2.41,0.169,0.095),0.025*s,HAIR)
+    }
+    for p in mut patch.points {
+        let t = p.x/9.28
+        p.z += -0.32 + 10.6*std.f32.sqrt(1.0-t*t)
+    }
+    attach(mut head,patch,xyz(0.0,0.0,0.0),1.0,0.0)
+    sweep(mut head,[sec(0.0,5.72,9.76,0.22,0.48),sec(0.0,6.11,10.15,0.48,0.99),
+        sec(0.0,7.55,9.88,0.29,0.49)],12,2,SKIN)
+    oval(mut head,xyz(0.0,3.28,9.31),xyz(1.295,0.114,0.20),0.0,ROSE)
+}
+
+priv fn locks(mut m:Mesh) {
+    // Long, tapered sections clear the upper back, even for a larger head.
+    sweep(mut m,[sec(0.0,-20.0,-12.9,4.8,0.94),sec(0.0,-13.0,-12.02,10.0,2.12),
+        sec(0.0,0.0,-8.5,10.06,4.32),sec(0.0,11.9,-5.7,10.11,6.84),
+        sec(0.0,17.0,-4.18,9.93,7.51),sec(0.0,21.0,-3.1,7.09,5.65)],28,3,HAIR)
+    for i in 0..9 {
+        let q = i.to_f32()-4.0
+        let a = std.f32.abs(q)
+        let end = -25.0 + a*1.65 + (i%3).to_f32()*1.67
+        let color = if i==1 || i==6 {INDIGO} else {HAIR}
+        sweep(mut m,[
+            sec(2.66*q-0.9,end,-16.2+0.33*a,0.12,0.11),
+            sec(2.51*q,end+6.6,-14.89+0.29*a,1.47,0.82),
+            sec(2.39*q,-3.0,-13.25+0.44*a,2.11,1.56),
+            sec(2.21*q,8.6,-11.8+0.411*a,2.24,1.88),
+            sec(1.42*q,19.7,-7.55+0.21*a,1.15,1.81)
+        ],12,3,color)
+    }
+    sweep(mut m,[sec(0.0,12.96,-0.945,10.58,11.53),sec(0.0,16.08,-1.14,10.27,11.6),
+        sec(0.0,19.97,-1.39,8.85,10.36),sec(0.0,22.68,-1.6,5.57,6.98),
+        sec(0.0,23.68,-1.71,2.82,3.58),sec(0.0,24.0,-1.78,0.58,0.89)],32,3,HAIR)
+    for i in 0..2 {
+        let s:f32 = i.to_f32()*2.0-1.0
+        sweep(mut m,[sec(s*12.22,-18.2,-10.22,0.12,0.12),sec(s*10.77,-8.1,-8.58,1.88,1.8),
+            sec(s*9.71,3.2,-4.02,1.62,2.72),sec(s*9.33,13.8,-3.17,1.67,3.02),
+            sec(s*6.29,20.51,-2.36,1.81,2.59)],14,3,HAIR)
+        sweep(mut m,[sec(s*11.44,-15.15,9.87,0.116,0.11),
+            sec(s*10.66,-9.68,10.42,1.24,0.82),sec(s*8.89,-3.21,9.1,1.81,1.45),
+            sec(s*8.37,7.24,6.21,1.81,2.37),sec(s*8.02,14.22,4.8,2.33,3.42),
+            sec(s*5.03,21.45,2.85,1.84,2.53)],16,3,HAIR)
+        sweep(mut m,[sec(s*10.52,-8.67,11.08,0.11,0.1),sec(s*9.46,-2.9,10.23,0.49,0.364),
+            sec(s*8.33,5.81,8.63,0.57,0.45),sec(s*8.46,13.4,7.6,0.311,0.31)],10,3,INDIGO)
+        oval(mut m,xyz(9.31*s,8.51,0.63),xyz(1.45,2.52,1.81),0.0,INK)
+        oval(mut m,xyz(10.09*s,8.52,0.63),xyz(1.12,2.02,1.5),0.0,BLUE)
+        oval(mut m,xyz(11.12*s,8.52,0.63),xyz(0.22,1.29,0.66),0.0,ICE)
+    }
+    for i in 0..7 {
+        let t = i.to_f32()-3.0
+        let x = t*2.11
+        let z = 10.38-0.056*x*x
+        let y:f32 = if i==1 || i==5 {11.22} else if i==3 {10.09} else {11.65}
+        sweep(mut m,[sec(x+0.81,y,z,0.113,0.115),sec(x+0.13,y+1.74,z+0.22,1.259,0.72),
+            sec(x-0.52,15.69,z-0.03,1.87,1.11),sec(x*0.71-0.83,19.51,z-1.94,1.81,1.32),
+            sec(x*0.44-1.24,22.64,z*0.41,1.26,0.96)],14,3,HAIR)
+    }
+}
+
+priv fn skull(hair:bool) -> Mesh {
+    let m = empty_mesh()
+    sweep(mut m,[
+        sec(0.0,0.0,6.64,1.35,1.45),sec(0.0,1.1,5.11,3.92,3.41),
+        sec(0.0,3.31,2.62,6.88,6.65),sec(0.0,5.9,0.93,8.45,9.10),
+        sec(0.0,8.55,-0.32,9.28,10.6),sec(0.0,11.39,-0.32,9.28,10.6),
+        sec(0.0,15.35,-1.14,9.60,10.68),sec(0.0,19.4,-1.38,7.94,9.2),
+        sec(0.0,22.1,-1.53,4.78,5.75),
+        sec(0.0,if hair {23.4} else {23.65},-1.71,2.28,2.95),
+        sec(0.0,if hair {23.65} else {24.0},-1.78,0.41,0.69)
+    ],32,3,SKIN)
+    m
+}
+
+priv fn portrait(hair:bool) -> Mesh {
+    let m=skull(hair)
+    features(mut m)
+    if hair { locks(mut m) }
+    else {
+        for i in 0..2 {
+            let s:f32=i.to_f32()*2.0-1.0
+            oval(mut m,xyz(s*9.17,8.42,0.0),xyz(1.17,2.01,1.25),s*0.075,SKIN)
+        }
+    }
+    m
+}

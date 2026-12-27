@@ -1,0 +1,25 @@
+namespace forge
+
+test "Forge/2 composes imported and inline parts in source order" {
+    let error=""
+    let source=Source{file:"Tools.parts",data:"Parts/1\npart needle\nrod steel 0 0 0 0 34 0 1 0.2\nend"}
+    let text="Forge/2\nname=Iris\nuse Tools.parts\npaint jade=02FC9B\npart clip\ngem jade 0 2 0 1 2\nend\nequip clip hair\nequip needle left_hand turn=0,0,-24\narmor=fine_mail\nboots=high"
+    let .Some(d)=compile_design(text,[source],mut error) else {assert false
+        return}
+    assert d.plan.items.len()==2 && d.plan.library.len()==2 && d.colors.len()==24
+    assert d.options[MAIL]==2 && choice(d.plan,"boots")=="high" && choice(d.plan,"gaze")=="round"
+    assert uses_hand(d.plan,true) && !uses_hand(d.plan,false)
+    assert !library_file("../Kit.parts") && !library_file("c:Kit.parts") && library_file("West_2.parts")
+}
+
+test "the compiler reports the original line and refuses ambiguous slots" {
+    let error=""
+    for bad in ["boots=tall","hood=on","paint hair=013123","gaze=sharp\ngaze=round","use Bad.parts",
+        "equip missing head","mail=1","paint foo=++++++","part hat\nbox gold 1 2 3 1 1 1"] {
+        assert parse_design("Forge/2\nname=Test\n$bad",mut error).is_none()
+        assert error.starts_with("line ")
+    }
+    assert parse_design("Forge/1\nname=Test\narmor=plate",mut error).is_none()
+    assert parse_design("Forge/2\nname=Test\n# line 3\ngaze=broken",mut error).is_none()
+    assert error.starts_with("line 4 ")
+}

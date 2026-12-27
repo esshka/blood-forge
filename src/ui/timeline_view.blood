@@ -1,0 +1,80 @@
+namespace forge
+
+priv fn timeline_options(e:Editor,a:Motion,regular:Typeface,bold:Typeface) needs {Ray,std.mem.Arena} fails {std.Malformed} {
+    let steps:Vec<str>=["Keys","1 frame","3 frames","6 frames","12 frames"]
+    let opacity:Vec<str>=["Light","Medium","Strong"]
+    tab(bold,"Onion   O",995,657,112,33,e.line.onion)?
+    tab(regular,steps[e.line.step],1114,657,112,33,false)?
+    tab(regular,opacity[e.line.alpha],1233,657,102,33,false)?
+    tab(regular,"${a.fps} fps",995,700,90,33,false)?
+    tab(bold," -",1095,700,42,33,false)?
+    caption(regular,"End   ${a.duration}",1154,706,20.0,BONE)?
+    tab(bold," +",1295,700,40,33,false)?
+    tab(regular,"Fit",995,742,72,33,false)?
+    tab(bold," -",1074,742,46,33,false)?
+    tab(bold," +",1127,742,46,33,false)?
+    tab(regular,"New clip",1180,742,155,33,false)?
+}
+
+priv fn diamond(x:i32,y:i32,r:i32,c:u32) needs {Ray} {
+    for i in 0..=r.to_u64() {
+        let d=i.to_i32()
+        Ray.bar(x-r+d,y+d,2*(r-d)+1,1,c)
+        Ray.bar(x-r+d,y-d,2*(r-d)+1,1,c)
+    }
+}
+
+priv fn draw_timeline(e:Editor,a:Motion,regular:Typeface,bold:Typeface) needs {Ray,std.mem.Arena} fails {std.Malformed} {
+    Ray.bar(0,636,968,264,PANEL)
+    Ray.bar(0,636,968,1,RULE)
+    Ray.bar(967,636,1,264,RULE)
+    let speeds:Vec<str>=["0.5x","1x","2x"]
+    let modes:Vec<str>=["Bounce","Loop","Once"]
+    tab(bold,"<",18,646,47,33,false)?
+    tab(bold,if a.playing {"Pause"} else {"Play"},71,646,72,33,true)?
+    tab(bold,">",149,646,47,33,false)?
+    caption(bold,"F  ${frame_number(a)}",214,651,22.0,BONE)?
+    tab(regular,speeds[a.speed],317,646,55,33,false)?
+    tab(regular,modes[a.play_mode],379,646,97,33,false)?
+    tab(bold,"+ Key",484,646,75,33,false)?
+    tab(regular,"Copy",566,646,61,33,false)?
+    tab(regular,"Paste",634,646,65,33,false)?
+    tab(regular,"Delete",706,646,76,33,false)?
+    tab(regular,"Undo",792,646,66,33,false)?
+    tab(regular,"Redo",865,646,70,33,false)?
+    Ray.bar(18,713,932,32,0xff20160f)
+    Ray.bar(29,729,910,1,RULE)
+    let width=view_frames(e,a)
+    let stride:u64=1
+    while stride.to_f32()*12.0<width {stride*=10}
+    if stride>=10 && stride.to_f32()*2.4>=width {stride/=5}
+    else if stride>=10 && stride.to_f32()*6.0>=width {stride/=2}
+    let frame=e.line.start.to_u64()/stride*stride
+    while frame.to_f32()<=e.line.start+width+0.01 {
+        let x=tick_x(e,a,frame.to_f32())
+        if x>=28 && x<=940 {
+            caption(regular,"$frame",x-8,686,17.0,DIM)?
+            Ray.bar(x,704,1,11,DIM)
+        }
+        frame+=stride
+    }
+    for i in 0..a.keys.len() {
+        let x=tick_x(e,a,a.keys[i].frame.to_f32())
+        if x>=29 && x<=940 {
+            diamond(x,729,8,if i==a.active {AMBER} else {ACCENT})
+        }
+    }
+    let x=tick_x(e,a,cursor(a))
+    if x>=29 && x<=940 {
+        Ray.bar(x,703,2,43,BONE)
+        Ray.bar(x-4,703,10,5,BONE)
+    }
+    Ray.bar(18,753,932,1,RULE)
+    draw_graph(e,a,regular,bold)?
+    if e.timer>0.0 {
+        Ray.bar(189,597,753,33,GRAPHITE)
+        caption(bold,e.notice,201,603,19.0,BONE)?
+    } else if a.residual>0.002 {
+        caption(bold,"Reach limit   ${(a.residual*1000.0).to_i32()} mm",195,605,18.0,GRAPHITE)?
+    }
+}

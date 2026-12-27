@@ -1,0 +1,25 @@
+namespace forge
+
+test "wear expands typed garment components with procedural profiles and multiple layers" {
+    let msg=""
+    let src="Forge/3\nname=Iris\nparam count = 8 in 4..16\npart robe(n)\npattern skirt cloth\nprofile 0 1 26 4 62 12\nlayer 0.35 0.3\nfolds n 0.2 2 9\nhem 4 6\ntrim gold 93 97\nornament gold star n 85 2\nend\nrepeat i in 0..2\npattern sleeves steel\nprofile (10+i*12) 1 (25+i*12) 2\nplates gold 1 4 4\nend\nend\nend\nwear robe(count)"
+    let .Some(d)=parse_design(src,mut msg) else {assert false
+        return}
+    assert d.plan.patterns.len()==3
+    assert d.plan.patterns[0].folds==8 && d.plan.patterns[0].motifs[0].motif==1
+    assert d.plan.patterns[2].zone==SLEEVES && d.plan.patterns[2].profile[0]==22.0
+    for replace in ["wear robe(0)","equip robe(3) chest","wear robe(5.5)","wear robe(25)"] {
+        assert parse_design(src.replace("wear robe(count)",replace),mut msg).is_none()
+    }
+}
+
+test "invalid pattern directives and mixed geometry never reach the mesh builder" {
+    let msg=""
+    for bad in ["profile 20 1 10 2","profile 20 -1 60 2","trim gold 3 5",
+        "profile 10 1 80 2\nprofile 0 1 60 4","profile 0 0 90 1\nornament clay star 5 50 1",
+        "profile 0 0 90 1\nplates gold 12 4 10","profile 0 0 90 1\nhem 4 1",
+        "profile 0 0 90 1\ngem gold 0 0 0 1 1","profile 0 0 90 1\nlayer 0 1"] {
+        assert parse_design("Forge/3\nname=Probe\npart vest\npattern bodice cloth\n$bad\nend\nend\nwear vest",mut msg).is_none()
+        assert msg.contains("line")
+    }
+}

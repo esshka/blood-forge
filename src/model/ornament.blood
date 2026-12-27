@@ -1,0 +1,32 @@
+namespace forge
+
+// Tapered circular sections perpendicular to a segment, in centimetres.
+priv fn stem(mut m:Mesh,a:Point,b:Point,r:f32,t:f32,paint:u64) {
+    let axis=unit(sub(b,a))
+    let u=perpendicular(axis)
+    let v=cross(u,axis)
+    let low:Vec<u64>=[]
+    let high:Vec<u64>=[]
+    for i in 0..8 {
+        let angle=0.785398163*i.to_f32()
+        let n=plus(times(u,std.f32.sin(angle)),times(v,std.f32.cos(angle)))
+        low.push(m.points.len())
+        m.points.push(plus(a,times(n,r)))
+        high.push(m.points.len())
+        m.points.push(plus(b,times(n,t)))
+    }
+    lid(mut m,low,false,paint)
+    connect(mut m,low,high,paint)
+    lid(mut m,high,true,paint)
+}
+
+priv fn crystal(mut m:Mesh,p:Point,w:f32,h:f32,paint:u64) {
+    sweep(mut m,[sec(p.x,p.y-h,p.z,w*0.035,w*0.04),sec(p.x,p.y+0.1*h,p.z,w,w*0.60),
+        sec(p.x,p.y+h,p.z,w*0.035,w*0.04)],4,1,paint)
+}
+
+priv fn brooch(mut m:Mesh,p:Point,w:f32) {
+    crystal(mut m,p,w,1.55*w,GILT)
+    crystal(mut m,plus(p,xyz(0.0,0.0,0.38*w)),0.72*w,1.14*w,DEEP)
+    crystal(mut m,plus(p,xyz(0.0,0.0,0.65*w)),0.48*w,0.87*w,ICE)
+}

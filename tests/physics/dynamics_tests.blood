@@ -1,0 +1,104 @@
+namespace forge
+
+priv fn cloth_probe() -> Design {
+    let msg=""
+    let code="Forge/3\nname=Probe\nhaircut=twins\nponytail=48\ncloak=87\npart dress\npattern skirt cloth\nprofile 0 0.5 24 3 67 14\nornament gold star 5 80 1\nend\npattern skirt steel\nprofile 0 0.4 24 0.7\nplates gold 2 5 5\nend\nend\nwear dress\nfabric linen\nwind 4 0 -3 gust=0.7\nsimulate cloak linen\nsimulate hair linen\nsimulate skirt linen\nribbon gold left_shoulder linen at=3,0,-8 length=66"
+    let .Some(d)=parse_design(code,mut msg) else {assert false
+        return base_design()}
+    d
+}
+
+test "motion cages keep roots, lining, ornaments and armor intact" {
+    let d=cloth_probe()
+    let b=measure(d.body)
+    let m=actor_mesh(d,b,true)
+    let rest=m.points.clone()
+    let sim=simulation(m,rest,d.plan.physics)
+    assert sim.cages.len()==11 && sim.count>300 && sim.pinned>=50 && sim.constraints>900
+    let a=starter_motion(d)
+    let e=new_editor()
+    e.params=d.body.clone()
+    seek(mut a,6.0)
+    let rig=skeleton(b,angle_frame(a))
+    let _=solve_contacts(m.weights,rest,mut rig,a)
+    apply_skin(mut m,rest,rig,true)
+    let skin=m.points.clone()
+    pose_cloth(mut sim,mut m,rest,rig,e,mut a)
+    assert valid_actor(m,d.colors.len(),rig.len()) && closed_surface(m)
+    for c in sim.cages {
+        let p=c.patch
+        let top=p.first+p.cols*(p.rows-1)
+        for j in top..(top+p.cols) {assert length3(sub(skin[j],m.points[j]))<0.000001}
+        for node in c.net.nodes {
+            assert node.x.y>=c.fabric.thickness
+            if node.inv==0.0 {assert length3(sub(node.x,node.goal))==0.0}
+        }
+        assert length3(sub(skin[p.first],m.points[p.first]))>0.001
+        if p.kind==SKIRT_GRID {
+            let n=p.cols*p.rows
+            for i in p.first..(p.first+n) {
+                assert length3(sub(sub(m.points[i],m.points[i+n]),sub(skin[i],skin[i+n])))<0.000001
+            }
+        }
+    }
+    for panel in m.panels {
+        if d.plan.patterns[panel.cut].rows==0 {continue}
+        assert length3(sub(m.points[panel.first],skin[panel.first]))==0.0
+    }
+    for pin in m.bindings {
+        let face=m.faces[pin.face_id]
+        let before=length3(sub(anchor_point(rest,face,pin.bary),rest[pin.first]))
+        let after=length3(sub(anchor_point(m.points,face,pin.bary),m.points[pin.first]))
+        assert std.f32.abs(before-after)<0.00001
+    }
+}
+
+test "cached, direct, reverse and edited playback agree and leave the playhead intact" {
+    let d=cloth_probe()
+    let b=measure(d.body)
+    let m=actor_mesh(d,b,true)
+    let rest=m.points.clone()
+    let sim=simulation(m,rest,d.plan.physics)
+    let a=starter_motion(d)
+    for f in [0.0f32,1.0,3.0,7.0,3.0] {
+        seek(mut a,f)
+        let _=cloth_at(mut sim,m,rest,b,mut a)
+        assert cursor(a)==f
+    }
+    let direct=simulation(m,rest,d.plan.physics)
+    let index=cloth_at(mut direct,m,rest,b,mut a)
+    assert index==6 && sim.history.len()==15
+    for i in 0..sim.cages.len() {
+        let cache=sim.history[index].offsets[i]
+        let actual=direct.history[index].offsets[i]
+        for j in 0..cache.len() {assert length3(sub(cache[j],actual[j]))==0.0}
+    }
+    a.keys[0].angles[4]=22
+    let _=cloth_at(mut sim,m,rest,b,mut a)
+    assert sim.history.len()==7
+    assert length3(sub(sim.history[index].offsets[0][0],direct.history[index].offsets[0][0]))>0.0001
+}
+
+test "spatial contacts separate folded and overlapping fabric, respecting pins and sewn neighbors" {
+    let p=Swatch{kind:LOCK_GRID,first:0,cols:2,rows:10,source:0,fabric:0,closed:false}
+    let rest:Vec<Point>=[]
+    for i in 0..10 {
+        let x=xyz(-0.4,0.5+i.to_f32()*0.04,-0.07)
+        rest.push(x)
+        rest.push(x)
+    }
+    let c=control_mesh(p,rest,linen(),[])
+    let pin=c.net.nodes[9].x
+    c.net.nodes[0].x=pin
+    let cages:Vec<Cage>=[move c]
+    separate_cloth(mut cages,[])
+    let shift=length3(sub(cages[0].net.nodes[0].x,pin))
+    assert std.f32.abs(shift-0.014)<0.00001 && length3(sub(cages[0].net.nodes[9].x,pin))==0.0
+    assert nearby(cages[0],0,2) && !nearby(cages[0],0,5)
+    let other=control_mesh(p,rest,linen(),[])
+    cages.push(move other)
+    cages[0].net.nodes[1].x.x= -0.3921
+    cages[1].net.nodes[1].x.x= -0.3919
+    separate_cloth(mut cages,[])
+    assert std.f32.abs(cages[0].net.nodes[1].x.x-cages[1].net.nodes[1].x.x)>=0.01399
+}

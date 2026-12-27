@@ -1,0 +1,119 @@
+namespace forge
+
+@derive(Copy)
+priv struct AutoBlink {
+    first:f32, interval:f32, duration:f32, jitter:f32, seed:f32, strength:f32
+}
+@derive(Copy)
+priv struct EyeDrift { interval:f32, amplitude:f32, seed:f32 }
+@derive(Copy)
+priv struct FocusKey { frame:f32, joint:u64, point:Point, weight:f32 }
+
+priv struct Feeling { start:f32, end:f32, fade:f32, values:Vec<f32> }
+
+priv struct Dialogue {
+    enabled:bool, voice:str, seconds:f32, voice_fps:u64, lips:LipSettings, settings:bool, cues:Vec<SpeechCue>,
+    blink:AutoBlink, drift:EyeDrift, focus:Vec<FocusKey>, moods:Vec<Feeling>, end:f32
+}
+
+priv fn dialogue() -> Dialogue {
+    Dialogue{enabled:false,voice:"",seconds:0.0,voice_fps:30,lips:lip_settings(),settings:false,cues:[],
+        blink:AutoBlink{first:30.0,interval:0.0,duration:6.0,jitter:0.18,seed:17.0,strength:1.0},
+        drift:EyeDrift{interval:0.0,amplitude:4.0,seed:23.0},focus:[],moods:[],end:0.0}
+}
+
+// Absolute sample addresses make backwards seeks, onion skins and export
+// independent of the number of render calls. The first blink is exact.
+priv fn blink_sample(b:AutoBlink,t:f32) -> f32 {
+    if b.interval<=0.0 || t<b.first {return 0.0}
+    let cycle=std.f32.floor((t-b.first)/b.interval)
+    for i in 0..3 {
+        let k=cycle+i.to_f32()-1.0
+        if k<0.0 {continue}
+        let offset=if k==0.0 {0.0} else {b.jitter*(2.0*lattice(b.seed,k,0.0)-1.0)}
+        let u=(t-b.first-b.interval*(k+offset))/b.duration
+        if u<0.0 || u>1.0 {continue}
+        let close=ramp(u,0.0,0.35)
+        let release=1.0-ramp(u,0.53,1.0)
+        return close*release*b.strength
+    }
+    0.0
+}
+
+priv fn saccade(d:EyeDrift,t:f32,axis:f32) -> f32 {
+    if d.interval==0.0 {return 0.0}
+    let k=std.f32.floor(t/d.interval)
+    let u=ramp(t-d.interval*k,0.0,std.f32.min(2.0,d.interval*0.42))
+    let a=lattice(d.seed,k,axis)
+    let b=lattice(d.seed,k+1.0,axis)
+    d.amplitude*(2.0*(a+(b-a)*u)-1.0)
+}
+
+priv fn focus_point(key:FocusKey,rig:Vec<Bone>) -> Point {
+    if key.joint==0 {key.point} else {plus(rig[key.joint].tip,rotate(rig[key.joint].rotation,key.point))}
+}
+
+// Resolve a moving target against the solved FK/IK rig, transform the
+// sightline to head space, then clamp the eye rotation to a readable range.
+priv fn aim_eyes(mut v:Vec<f32>,keys:Vec<FocusKey>,rig:Vec<Bone>,eye:Point,t:f32) {
+    if keys.is_empty() || t<keys[0].frame {return}
+    let i:u64=0
+    while i+1<keys.len() && keys[i+1].frame<=t {i+=1}
+    let a=keys[i]
+    let b=keys[std.num.min(i+1,keys.len()-1)]
+    let u=if b.frame==a.frame {0.0} else {ramp(t,a.frame,b.frame)}
+    let target=blend3(focus_point(a,rig),focus_point(b,rig),u)
+    let weight=a.weight+(b.weight-a.weight)*u
+    let head=rig[HEAD]
+    let local=sub(rotate(inverse(head.rotation),sub(target,head.pivot)),eye)
+    let planar=std.f32.sqrt(local.x*local.x+local.z*local.z)
+    if length3(local)<0.0001 {return}
+    let yaw=std.f32.atan2(local.x,std.f32.max(0.001,local.z))
+    let pitch=std.f32.atan2(local.y,std.f32.max(0.001,planar))
+    let x=std.num.clamp(yaw*163.7,-100.0,100.0)
+    let y=std.num.clamp(pitch*229.2,-100.0,100.0)
+    v[6]+=(x-v[6])*weight
+    v[7]+=(y-v[7])*weight
+}
+
+priv fn mix_feelings(mut v:Vec<f32>,moods:Vec<Feeling>,t:f32) {
+    for mood in moods {
+        if t<mood.start || t>=mood.end {continue}
+        let fade=std.f32.min(mood.fade,0.5*(mood.end-mood.start))
+        let gain=if fade==0.0 {1.0} else {ramp(std.f32.min(t-mood.start,mood.end-t),0.0,fade)}
+        for i in 0..FACE_COUNT {v[i]+=mood.values[i]*gain}
+    }
+    saturate_face(mut v)
+}
+
+priv struct Performance { weights:Vec<f32>, mouth:Articulation, blink:f32 }
+
+priv fn performance(plan:Dialogue,rig:Vec<Bone>,eye:Point,a:Motion,enabled:bool) -> Performance {
+    let v=face_frame(a)
+    if !enabled || !plan.enabled {return Performance{weights:move v,mouth:quiet_mouth(),blink:0.0}}
+    let t=cursor(a)
+    mix_feelings(mut v,plan.moods,t)
+    aim_eyes(mut v,plan.focus,rig,eye,t)
+    v[6]+=saccade(plan.drift,t,0.0)
+    v[7]+=0.7*saccade(plan.drift,t,1.0)
+    let blink=blink_sample(plan.blink,t)
+    // Preserve an intentional one-sided wink, including its opening phase.
+    if std.f32.abs(v[0]-v[1])>0.1 {blink=0.0}
+    for i in 0..2 {v[i]+=blink*(100.0-v[i])}
+    saturate_face(mut v)
+    let mouth=articulate(plan.cues,plan.lips,t)
+    mix_mouth(mut v,mouth,plan.lips.emotion)
+    Performance{weights:move v,mouth:move mouth,blink}
+}
+
+priv fn dialogue_report(d:Dialogue,live:Performance,a:Motion) -> str {
+    let mouth=live.mouth
+    let enabled=live.weights.len()>FACE_COUNT
+    let out="\"dialogue\":{\"enabled\":$enabled,\"voice\":\"${d.voice}\",\"cues\":${d.cues.len()},"
+    out.push("\"voiceFps\":${d.voice_fps},\"voiceSeconds\":${d.seconds},\"fps\":${a.fps},\"speed\":${speed_factor(a)},\"duration\":${a.duration},\"captureFrames\":${frame_count(a)},")
+    out.push("\"phoneme\":\"${mouth.phone}\",\"viseme\":\"${mouth.label}\",\"amount\":${mouth.amount},")
+    out.push("\"focusKeys\":${d.focus.len()},\"feelings\":${d.moods.len()},\"autoBlink\":${live.blink},")
+    out.push("\"microsaccades\":${d.drift.interval>0.0},\"keyedWeights\":${std.json.encode(face_frame(a))},")
+    out.push("\"mouthTargets\":${std.json.encode(mouth.controls)}},")
+    out
+}

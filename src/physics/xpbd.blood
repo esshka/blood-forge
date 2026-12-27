@@ -1,0 +1,148 @@
+namespace forge
+
+// SI units. A fabric describes a particle on the control mesh, independent
+// of how finely its visible surface is tessellated.
+@derive(Copy, std.Json)
+priv struct Fabric {
+    mass:f32, stretch:f32, shear:f32, bend:f32, follow:f32, damping:f32,
+    drag:f32, friction:f32, thickness:f32
+}
+
+priv fn linen() -> Fabric {
+    Fabric{mass:0.01,stretch:0.00002,shear:0.00015,bend:0.003,follow:1.7,
+        damping:3.0,drag:0.028,friction:0.28,thickness:0.007}
+}
+
+@derive(Copy, std.Json)
+priv struct Weather {
+    wind:Point, gust:f32, frequency:f32, gravity:f32, self_collision:bool, iterations:u64, substeps:u64
+}
+
+priv fn calm() -> Weather {
+    Weather{wind:xyz(0.0,0.0,0.0),gust:0.0,frequency:0.65,gravity:9.81,self_collision:false,iterations:5,substeps:2}
+}
+
+priv struct MassPoint {
+    x:Point, old:Point, v:Point, goal:Point, inv:f32, impulse:Point, contact:Point
+}
+
+priv fn particle(p:Point,inv:f32) -> MassPoint {
+    let zero=xyz(0.0,0.0,0.0)
+    MassPoint{x:p,old:p,v:zero,goal:p,inv,impulse:zero,contact:zero}
+}
+
+@derive(Copy)
+priv struct ThreadLink { a:u64, b:u64, length:f32, compliance:f32, lambda:f32 }
+
+// Accumulate the Lagrange multiplier across iterations of one substep.
+// The signs here correspond to C = |x_a - x_b| - restLength.
+priv fn project_link(mut nodes:Vec<MassPoint>,mut link:ThreadLink,h:f32) {
+    let a=nodes[link.a]
+    let b=nodes[link.b]
+    let w=a.inv+b.inv
+    if w==0.0 {return}
+    let delta=sub(a.x,b.x)
+    let d=length3(delta)
+    if d<0.0000001 {return}
+    let alpha=link.compliance/(h*h)
+    let dl=(link.length-d-alpha*link.lambda)/(w+alpha)
+    link.lambda+=dl
+    let offset=times(delta,dl/d)
+    nodes[link.a].x=plus(a.x,times(offset,a.inv))
+    nodes[link.b].x=sub(b.x,times(offset,b.inv))
+}
+
+// A compliant vector constraint to the moving skinned shape. Frequency
+// parameterization keeps this spring independent of particle mass.
+priv fn project_shape(mut p:MassPoint,frequency:f32,h:f32) {
+    if frequency<=0.0 {return}
+    let omega=6.2831853*frequency*h
+    let alpha=p.inv/(omega*omega)
+    let dl=times(sub(sub(p.goal,p.x),times(p.impulse,alpha)),1.0/(p.inv+alpha))
+    p.impulse=plus(p.impulse,dl)
+    p.x=plus(p.x,times(dl,p.inv))
+}
+
+@derive(Copy)
+priv struct Barrier { a:Point, axis:Point, reciprocal:f32, radius:f32, taper:f32 }
+
+priv fn capsule(a:Point,b:Point,r:f32,end:f32) -> Barrier {
+    let axis=sub(b,a)
+    Barrier{a,axis,reciprocal:1.0/std.f32.max(0.0000001,dot3(axis,axis)),radius:r,taper:end-r}
+}
+
+priv fn contact_offset(x:Point,body:Barrier,gap:f32) -> Point {
+    let local=sub(x,body.a)
+    let t=std.num.clamp(dot3(local,body.axis)*body.reciprocal,0.0,1.0)
+    let radial=sub(local,times(body.axis,t))
+    let r=body.radius+t*body.taper+gap
+    let d2=dot3(radial,radial)
+    if d2>=r*r {return xyz(0.0,0.0,0.0)}
+    if d2<0.0000000001 {
+        let n=cross(body.axis,xyz(1.0,0.0,0.0))
+        if dot3(n,n)<0.000001 {return xyz(0.0,0.0,-r)}
+        return times(unit(n),r)
+    }
+    times(radial,r/std.f32.sqrt(d2)-1.0)
+}
+
+priv fn repel(mut p:MassPoint,bodies:Vec<Barrier>,gap:f32) {
+    let start=p.x
+    for body in bodies {p.x=plus(p.x,contact_offset(p.x,body,gap))}
+    p.x.y=std.f32.max(gap,p.x.y)
+    p.contact=plus(p.contact,sub(p.x,start))
+}
+
+priv fn wind_at(w:Weather,x:Point,t:f32) -> Point {
+    let phase=6.2831853*w.frequency*t+2.9*x.y-1.8*x.x+1.3*x.z
+    let wave=0.72*std.f32.sin(phase)+0.28*std.f32.sin(phase*2.0+1.0)
+    times(w.wind,1.0+w.gust*wave)
+}
+
+priv struct Lattice { nodes:Vec<MassPoint>, links:Vec<ThreadLink> }
+
+priv fn step_fabric(mut mesh:Lattice,fabric:Fabric,
+    w:Weather,bodies:Vec<Barrier>,t:f32,h:f32) {
+    let zero=xyz(0.0,0.0,0.0)
+    for p in mut mesh.nodes {
+        p.old=p.x
+        p.impulse=zero
+        p.contact=zero
+        if p.inv==0.0 {p.x=p.goal
+            continue}
+        // Implicit linear drag relative to local air, plus internal damping.
+        let air=fabric.drag*p.inv
+        let acc=plus(times(wind_at(w,p.x,t),air),xyz(0.0,-w.gravity,0.0))
+        p.v=times(plus(p.v,times(acc,h)),1.0/(1.0+h*(air+fabric.damping)))
+        p.x=plus(p.x,times(p.v,h))
+    }
+    for link in mut mesh.links {link.lambda=0.0}
+    for _ in 0..w.iterations {
+        for i in 0..mesh.links.len() {
+            let link=mesh.links[i]
+            project_link(mut mesh.nodes,mut link,h)
+            mesh.links[i].lambda=link.lambda
+        }
+        for p in mut mesh.nodes {
+            if p.inv==0.0 {continue}
+            project_shape(mut p,fabric.follow,h)
+            repel(mut p,bodies,fabric.thickness)
+        }
+    }
+}
+
+priv fn update_velocity(mut mesh:Lattice,fabric:Fabric,h:f32) {
+    for p in mut mesh.nodes {
+        if p.inv==0.0 {continue}
+        let displacement=sub(p.x,p.old)
+        let correction=length3(p.contact)
+        if correction>0.000001 {
+            let normal=times(p.contact,1.0/correction)
+            let tangent=sub(displacement,times(normal,dot3(displacement,normal)))
+            let friction=std.f32.min(1.0,fabric.friction*correction/std.f32.max(0.000001,length3(tangent)))
+            displacement=sub(displacement,times(tangent,friction))
+        }
+        // Bound release velocity after a discontinuity in an authored pose.
+        p.v=times(displacement,1.0/std.f32.max(h,length3(displacement)/12.0))
+    }
+}

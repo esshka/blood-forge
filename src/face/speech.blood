@@ -1,0 +1,165 @@
+namespace forge
+
+// Pronunciation is independent of a character's language or text source.
+// Cue times are fractional animation frames. Adjacent labels can overlap
+// only in their transition envelopes, never in the authored intervals.
+priv struct SpeechCue {
+    start:f32, end:f32, phone:str, mouth:u64, glide:u64, strength:f32
+}
+
+@derive(Copy)
+priv struct LipSettings { intensity:f32, blend:f32, lead:f32, emotion:f32 }
+
+priv fn lip_settings() -> LipSettings {
+    LipSettings{intensity:1.0,blend:1.1,lead:0.45,emotion:0.65}
+}
+
+priv fn visemes() -> Vec<str> {
+    ["REST","MBP","FV","TH","TD","KG","CH","SZ","LN","R","AA","EH","EE","OH","OO"]
+}
+
+priv fn phoneme_groups() -> Vec<str> {
+    ["SIL SP","M B P","F V","TH DH","T D","K G NG","CH JH SH ZH","S Z","L N","R ER",
+     "AA AH AE HH","EH EY","IY IH Y","AO OW","UW UH W"]
+}
+
+priv fn phoneme_map() -> Map<str,str> {
+    let result=Map.new<str,str>()
+    let groups=phoneme_groups()
+    let labels=visemes()
+    for i in 0..groups.len() {
+        for phone in groups[i].split(" ") {result.insert(phone.clone(),labels[i].clone())}
+    }
+    result.insert("AY","AA EE")
+    result.insert("AW","AA OO")
+    result.insert("OY","OH EE")
+    result.insert("EY","EH EE")
+    result.insert("OW","OH OO")
+    result
+}
+
+priv fn speech_cue(symbol:str,phone:bool,start:f32,end:f32,strength:f32) -> SpeechCue fails {DslError} {
+    if !std.f32.is_finite(start) || !std.f32.is_finite(end) || start<0.0 || end<=start || end>MAX_FRAME.to_f32() {
+        fail DslError{message:"speech requires 0 <= start < end <= $MAX_FRAME"}
+    }
+    if !std.f32.is_finite(strength) || strength<0.0 || strength>1.5 {
+        fail DslError{message:"strength must be in 0..1.5"}
+    }
+    let name=symbol.clone()
+    let labels=visemes()
+    if phone {
+        if name.ends_with("0") || name.ends_with("1") || name.ends_with("2") {
+            name=name[0..name.len()-1].clone()
+            let vowels:Vec<str>=["AA","AE","AH","AO","AW","AY","EH","ER","EY","IH","IY","OW","OY","UH","UW"]
+            if !vowels.contains(name) {fail DslError{message:"stress digits require a vowel"}}
+        }
+        let table=phoneme_map()
+        name=table.get(name) ?? ""
+        if name.is_empty() {fail DslError{message:"unknown phoneme $symbol"}}
+    }
+    let pair=name.split(" ")
+    let mouth=lookup_id(labels,pair[0])
+    if mouth==std.u64.MAX || (!phone && pair.len()!=1) {fail DslError{message:"unknown viseme $symbol"}}
+    let glide=if pair.len()==2 {lookup_id(labels,pair[1])} else {mouth}
+    SpeechCue{start,end,phone:if phone {symbol.clone()} else {""},mouth,glide,strength}
+}
+
+// Jaw, rounding, upper and lower lip, teeth, tongue, spread and seal.
+// The last four are auxiliary geometry targets outside the keyed face bank.
+priv fn articulation(id:u64) -> Vec<f32> {
+    if id==1 {return [0.0,0.0,0.0,0.0,0.0,0.0,0.0,100.0]}
+    if id==2 {return [7.0,5.0,56.0,0.0,96.0,0.0,12.0,0.0]}
+    if id==3 {return [20.0,8.0,25.0,34.0,65.0,100.0,10.0,0.0]}
+    if id==4 {return [15.0,0.0,24.0,18.0,60.0,52.0,18.0,0.0]}
+    if id==5 {return [36.0,5.0,12.0,9.0,27.0,5.0,2.0,0.0]}
+    if id==6 {return [19.0,58.0,29.0,15.0,82.0,2.0,0.0,0.0]}
+    if id==7 {return [9.0,0.0,21.0,14.0,85.0,0.0,62.0,0.0]}
+    if id==8 {return [30.0,0.0,14.0,13.0,41.0,93.0,22.0,0.0]}
+    if id==9 {return [23.0,48.0,10.0,6.0,18.0,10.0,0.0,0.0]}
+    if id==10 {return [96.0,6.0,26.0,27.0,15.0,15.0,16.0,0.0]}
+    if id==11 {return [54.0,0.0,23.0,23.0,38.0,14.0,66.0,0.0]}
+    if id==12 {return [22.0,0.0,30.0,15.0,63.0,0.0,100.0,0.0]}
+    if id==13 {return [70.0,74.0,14.0,21.0,0.0,0.0,0.0,0.0]}
+    if id==14 {return [19.0,100.0,3.0,4.0,0.0,0.0,0.0,0.0]}
+    Vec.filled<f32>(8,0.0)
+}
+
+priv struct Articulation {
+    phone:str, label:str, amount:f32, controls:Vec<f32>
+}
+
+priv fn quiet_mouth() -> Articulation {
+    Articulation{phone:"",label:"REST",amount:0.0,controls:Vec.filled<f32>(8,0.0)}
+}
+
+// Upper bound on cue starts. Only the current and adjacent cues can
+// contribute. A short stop still gets a full-strength central interval.
+priv fn cue_index(cues:Vec<SpeechCue>,frame:f32) -> u64 {
+    let lo:u64=0
+    let hi=cues.len()
+    while lo<hi {
+        let mid=(lo+hi)/2
+        if cues[mid].start<=frame {lo=mid+1} else {hi=mid}
+    }
+    if lo==0 {0} else {lo-1}
+}
+
+priv fn transition(cues:Vec<SpeechCue>,i:u64,settings:LipSettings,entering:bool) -> f32 {
+    let duration=cues[i].end-cues[i].start
+    if entering && i>0 {duration=std.f32.min(duration,cues[i-1].end-cues[i-1].start)}
+    if !entering && i+1<cues.len() {duration=std.f32.min(duration,cues[i+1].end-cues[i+1].start)}
+    std.f32.min(settings.blend,0.42*duration)
+}
+
+priv fn articulate(cues:Vec<SpeechCue>,settings:LipSettings,frame:f32) -> Articulation {
+    let out=quiet_mouth()
+    if cues.is_empty() {return out}
+    let f=frame+settings.lead
+    let index=cue_index(cues,f)
+    let lo=if index==0 {0} else {index-1}
+    let total:f32=0.0
+    let best:f32=0.0
+    for i in lo..std.num.min(cues.len(),index+2) {
+        let c=cues[i]
+        let left=transition(cues,i,settings,true)
+        let right=transition(cues,i,settings,false)
+        if f<c.start-left || f>=c.end+right {continue}
+        let attack=if left>0.0 {ramp(f,c.start-left,c.start+left)} else {1.0}
+        let decay=if right>0.0 {1.0-ramp(f,c.end-right,c.end+right)} else {1.0}
+        let envelope=attack*decay
+        let weight=envelope*if c.mouth==1 {1.65} else {1.0}
+        let glide=if c.mouth==c.glide {0.0} else {ramp((f-c.start)/(c.end-c.start),0.26,0.82)}
+        let first=articulation(c.mouth)
+        let last=articulation(c.glide)
+        if weight>=best {
+            best=weight
+            out.phone=c.phone.clone()
+            out.label=visemes()[if glide<0.5 {c.mouth} else {c.glide}].clone()
+        }
+        for n in 0..8 {
+            out.controls[n]+=(first[n]+glide*(last[n]-first[n]))*weight
+        }
+        total+=weight
+        out.amount+=envelope*c.strength
+    }
+    if total>0.0 {
+        for n in 0..8 {out.controls[n]/=total}
+    }
+    out.amount=std.f32.min(1.5,out.amount*settings.intensity)
+    out
+}
+
+priv fn mix_mouth(mut weights:Vec<f32>,mouth:Articulation,emotion:f32) {
+    let amount=std.f32.min(1.0,mouth.amount)
+    let seal=mouth.controls[7]*0.01
+    for i in 16..20 {
+        weights[i]*=1.0-amount*(1.0-emotion)
+    }
+    for i in 0..4 {
+        let original=weights[20+i]
+        let retain=emotion*(1.0-seal)*if i==0 {0.12} else {0.22}
+        let target=std.f32.max(mouth.controls[i]*mouth.amount,original*retain*amount)
+        weights[20+i]=std.f32.min(100.0,original*(1.0-amount)+target)
+    }
+    for i in 4..8 {weights.push(std.f32.min(100.0,mouth.controls[i]*mouth.amount))}
+}

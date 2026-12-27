@@ -1,0 +1,26 @@
+namespace forge
+
+test "procedure parser binds defaults, nested statements and branches once" {
+    let env=program()
+    define_function("step(i,n) = 360 * i / n","test",mut env)?
+    let lines="part crown(r,n=8)\nlet h = r/2\nrepeat i in 0..n\nrotate y step(i, n)\ntranslate 0 0 r\nif i%2 == 0\ncrystal gold 2 h\nelse\ngem jewel 0 0 0 2 (h - 1)\nend\nend\nend\nend\nend".lines()
+    let p:u64=0
+    define_component(lines,"test",mut p,mut env)?
+    let code=env.parts[0].code
+    assert code.len()==7 && code[1].jump==7 && code[4].id==6 && code[4].jump==7
+    assert p==lines.len()-1 && env.parts[0].defaults[1].ops.len()==1
+    let sig=signature("crown(n=12, r=max(11, 6))")?
+    let args=bind_args(sig,env.parts[0],[],env.funcs)?
+    assert evaluate(args[0],[],env.funcs,mut env.fuel,0)? ==11.0
+}
+
+test "component parser rejects invalid scopes and calls in never executed code" {
+    for text in ["part x()\nrepeat i in 0..0\nemit x()\nend\nend",
+        "part x(a,a)\ngem hair 0 0 0 1 1\nend","part x\nif 0\nlet k = 2\nend\nscale k\nend\nend",
+        "part x\nrotate z 120\nend","part x\nif 1\nrod hair 0 0 0\nend\nend"] {
+        let env=program()
+        let p:u64=0
+        define_component(text.lines(),"test",mut p,mut env) catch {DslError{..} => {continue}}
+        assert false
+    }
+}

@@ -1,0 +1,105 @@
+namespace forge
+
+test "dialogue parts, compact pronunciation and fractional cues extend the clip" {
+    let src="Forge/3\nname=SpeechTest\nparam n = 3 in 2..5\nuse Line.parts\nspeech intensity=0.9 blend=1 lead=0 emotion=0.5\nsay 12 B:n IY1:4\nphoneme 25 28 F strength=0.9\nviseme 96 100.5 OH\nfeeling 3 28 happy=70 fade=4\nautoblink first=12 interval=40\nmicrosaccades seed=41 amplitude=2\nlook_at 0 0 1.6 1\nlook_at 24 left_hand offset=0,0,0.04 weight=0.5"
+    let library="Parts/2\nvoice Line.wav fps=24\nphoneme 3 7 AA1"
+    let msg=""
+    let .Some(d)=procedural(src,[Source{file:"Line.parts",data:library}],[],mut msg) else {assert false
+        return}
+    let p=d.plan.face.dialogue
+    let a=starter_motion(d)
+    assert p.voice=="Line.wav" && a.fps==24 && a.duration==101 && p.cues.len()==5
+    assert p.cues[1].end==15.0 && p.focus[1].joint==9 && p.drift.seed==41.0
+    seek(mut a,13.0)
+    let rig=skeleton(measure(d.body),angle_frame(a))
+    let sample=performance(p,rig,xyz(0.0,0.07,0.1),a,true)
+    assert sample.mouth.label=="MBP" && sample.weights[16]>20.0 && sample.weights[20]<2.0
+    assert face_frame(a)[16]==0.0
+}
+
+test "target tracking uses head space and resolved effector motion" {
+    let rig=skeleton(measure(defaults()),Vec.filled<f32>(CHANNELS,0.0))
+    let eye=xyz(0.0,0.08,0.1)
+    let origin=plus(rig[HEAD].pivot,eye)
+    let value=zero_face()
+    let target=FocusKey{frame:0.0,joint:0,point:plus(origin,xyz(0.25,0.12,1.0)),weight:1.0}
+    aim_eyes(mut value,[target],rig,eye,0.0)
+    assert value[6]>30.0 && value[7]>22.0
+    rig[HEAD].rotation=ry(34.0)
+    aim_eyes(mut value,[target],rig,eye,0.0)
+    assert value[6]<0.0
+    rig[HEAD].rotation=identity()
+    target.joint=9
+    target.point=xyz(0.0,0.0,0.0)
+    rig[9].tip=plus(origin,xyz(-0.15,0.1,1.0))
+    aim_eyes(mut value,[target],rig,eye,0.0)
+    assert value[6]<0.0
+    rig[9].tip=plus(origin,xyz(0.15,0.1,1.0))
+    aim_eyes(mut value,[target],rig,eye,0.0)
+    assert value[6]>0.0
+}
+
+test "procedural blinking and saccades replay exactly without consuming random state" {
+    let d=dialogue()
+    d.enabled=true
+    d.blink.interval=60.0
+    d.drift.interval=8.0
+    let a=blank_motion()
+    let rig=skeleton(measure(defaults()),angle_frame(a))
+    let eye=xyz(0.0,0.08,0.1)
+    seek(mut a,33.0)
+    let p=performance(d,rig,eye,a,true)
+    assert p.weights[0]==100.0 && p.weights[1]==100.0
+    seek(mut a,12.0)
+    let q=performance(d,rig,eye,a,true)
+    assert q.weights[0]==0.0 && q.weights[6]!=p.weights[6]
+    seek(mut a,33.0)
+    let again=performance(d,rig,eye,a,true)
+    assert again.weights[6]==p.weights[6] && again.weights[7]==p.weights[7]
+    a.keys[0].face=emotion_pose(7)
+    let wink=performance(d,rig,eye,a,true)
+    assert wink.weights[0]==100.0 && wink.weights[1]==0.0
+}
+
+test "invalid speech, tracking, blink and emotion settings are rejected at the source" {
+    for line in ["voice ../mix.wav","voice Test.wav fps=0","say 0 AA:2 B:0","phoneme 1 1 M","viseme 0 2 OOPS","phoneme 0 2 XX",
+        "viseme 0 4 FV\nphoneme 3 6 W","look_at 2 left_hand weight=3","look_at 4 0 1 2\nlook_at 0 1 1 1",
+        "speech lead=21","speech\nspeech","autoblink interval=12 duration=11","microsaccades seed=0.4",
+        "feeling 1 3 unknown=70","feeling 1 2 fade=1"] {
+        let msg=""
+        let d=parse_design("Forge/3\nname=Test\n$line",mut msg)
+        assert d is .None && msg.contains("line")
+    }
+}
+
+test "speech deforms stable geometry in the solved rig without rewriting authored keys" {
+    let src="Forge/3\nname=SpeechTest\nexpression 0 laugh=80\nphoneme 0 5 M\nphoneme 5 10 AE1\nviseme 10 15 FV\nviseme 15 20 TH\nlook_at 0 0.2 1.5 1\nmicrosaccades"
+    let msg=""
+    let .Some(d)=parse_design(src,mut msg) else {assert false
+        return}
+    let a=starter_motion(d)
+    let b=measure(d.body)
+    let m=actor_mesh(d,b,true)
+    let e=new_editor()
+    e.params=d.body.clone()
+    let rest=m.points.clone()
+    let sim=simulation(m,rest,d.plan.physics)
+    assert closed_surface(m)
+    for t in [2.0f32,7.0,12.0,17.0] {
+        seek(mut a,t)
+        let saved=pack_motion(a)
+        let rig=skeleton(b,angle_frame(a))
+        let _=solve_contacts(m.weights,rest,mut rig,a)
+        pose_cloth(mut sim,mut m,rest,rig,e,mut a)
+        assert pack_motion(a)==saved && valid_actor(m,d.colors.len(),rig.len())
+        assert m.morph.live.weights.len()==28 && std.f32.abs(m.morph.live.weights[0]-80.0)<0.0001
+        if t==2.0 {assert m.morph.live.weights[27]==100.0 && m.morph.live.weights[20]==0.0}
+        if t==7.0 {assert m.morph.live.weights[20]>90.0}
+        if t==12.0 {assert m.morph.live.weights[24]>90.0}
+        if t==17.0 {assert m.morph.live.weights[25]==100.0}
+    }
+    e.dialogue=false
+    let rig=skeleton(b,angle_frame(a))
+    pose_cloth(mut sim,mut m,rest,rig,e,mut a)
+    assert m.morph.live.weights.len()==24 && m.morph.live.weights[20]==face_frame(a)[20]
+}

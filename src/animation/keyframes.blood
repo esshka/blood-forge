@@ -1,0 +1,206 @@
+namespace forge
+
+// The last slot times the whole interval. Independent FK/IK curves may override it.
+priv const MASTER:u64=84
+priv const INHERIT:u64=4
+// Integer frames must remain exactly addressable in the floating-point clock.
+priv const MAX_FRAME:u64=4194303
+
+@derive(Copy)
+priv struct Ease { mode:u64, x1:f32, y1:f32, x2:f32, y2:f32 }
+
+priv struct Keyframe {
+    face:Vec<f32>, frame:u64, angles:Vec<i32>, targets:Vec<Goal>, curves:Vec<Ease>
+}
+
+priv fn ease(mode:u64) -> Ease {
+    Ease{mode,x1:0.33333334,y1:0.0,x2:0.6666667,y2:1.0}
+}
+
+priv fn keyframe(frame:u64,angles:Vec<i32>) -> Keyframe {
+    let curves=Vec.filled(TRACK_COUNT,ease(INHERIT))
+    curves[MASTER]=ease(0)
+    Keyframe{face:zero_face(),frame,angles:angles.clone(),targets:Vec.filled(4,no_goal()),curves:move curves}
+}
+
+priv fn cubic01(a:f32,b:f32,t:f32) -> f32 {
+    let s=1.0-t
+    t*(3.0*s*s*a+t*(3.0*s*b+t))
+}
+
+priv fn easing(c:Ease,u:f32) -> f32 {
+    if u<=0.0 {return 0.0}
+    if u>=1.0 {return 1.0}
+    if c.mode==0 {return u*u*(3.0-2.0*u)}
+    if c.mode==1 {return u}
+    if c.mode==2 {return 0.0}
+    cubic01(c.y1,c.y2,parameter(c,u))
+}
+
+priv fn parameter(c:Ease,u:f32) -> f32 {
+    // Bézier time is non-linear too. Invert x(t) before sampling y(t).
+    let lo:f32=0.0
+    let hi:f32=1.0
+    for _ in 0..19 {
+        let t=(lo+hi)*0.5
+        if cubic01(c.x1,c.x2,t)<u {lo=t} else {hi=t}
+    }
+    (lo+hi)*0.5
+}
+
+// De Casteljau subdivision in (time, progress). Rescale each half to the unit
+// square so inserting a sampled key retains the old tangents on both sides.
+priv fn split_axis(a:f32,b:f32,t:f32) -> (f32,f32,f32,f32) {
+    let p=a*t
+    let q=a+(b-a)*t
+    let r=b+(1.0-b)*t
+    let l=p+(q-p)*t
+    let h=q+(r-q)*t
+    let m=l+(h-l)*t
+    let left=std.f32.max(m,0.0000001)
+    let right=std.f32.max(1.0-m,0.0000001)
+    (std.num.clamp(p/left,0.0,1.0),std.num.clamp(l/left,0.0,1.0),
+     std.num.clamp((h-m)/right,0.0,1.0),std.num.clamp((r-m)/right,0.0,1.0))
+}
+
+priv fn divide_curve(c:Ease,u:f32) -> (Ease,Ease) {
+    if c.mode!=0 && c.mode!=3 {return (c,c)}
+    let t=parameter(c,u)
+    let (ax,bx,cx,dx)=split_axis(c.x1,c.x2,t)
+    let (ay,by,cy,dy)=split_axis(c.y1,c.y2,t)
+    (Ease{mode:3,x1:ax,y1:ay,x2:bx,y2:by},Ease{mode:3,x1:cx,y1:cy,x2:dx,y2:dy})
+}
+
+priv fn curve_at(k:Keyframe,channel:u64) -> Ease {
+    let c=k.curves[channel]
+    if c.mode==INHERIT {k.curves[MASTER]} else {c}
+}
+
+priv fn cursor(a:Motion) -> f32 {
+    let t=a.time*a.duration.to_f32()
+    let nearest=std.f32.round(t)
+    if std.f32.abs(t-nearest)<0.0001 {nearest} else {t}
+}
+
+priv fn frame_number(a:Motion) -> u64 {std.f32.round(cursor(a)).to_u64()}
+
+// Index of the last key at or before the playhead. Hold the first/last pose
+// outside the authored range. A single-key take is valid.
+priv fn preceding(a:Motion,frame:f32) -> u64 {
+    let lo:u64=0
+    let hi=a.keys.len()
+    while lo+1<hi {
+        let m=(lo+hi)/2
+        if a.keys[m].frame.to_f32()<=frame {lo=m} else {hi=m}
+    }
+    lo
+}
+
+@derive(Copy)
+priv struct Interval { left:u64, right:u64, u:f32 }
+
+priv fn interval(a:Motion,f:f32) -> Interval {
+    let left=preceding(a,f)
+    let right=std.num.min(left+1,a.keys.len()-1)
+    let start=a.keys[left].frame.to_f32()
+    let length=std.f32.max(1.0,a.keys[right].frame.to_f32()-start)
+    Interval{left,right,u:std.num.clamp((f-start)/length,0.0,1.0)}
+}
+
+priv fn sample_angle(a:Motion,s:Interval,i:u64) -> f32 {
+    let t=easing(curve_at(a.keys[s.left],i),s.u)
+    let x=key_value(a.keys[s.left],i)
+    let y=key_value(a.keys[s.right],i)
+    x+(y-x)*t
+}
+
+priv fn angle_frame(a:Motion) -> Vec<f32> {
+    let s=interval(a,cursor(a))
+    let angles=Vec.with_capacity<f32>(CHANNELS)
+    for i in 0..CHANNELS {angles.push(sample_angle(a,s,i))}
+    angles
+}
+
+priv fn seek(mut a:Motion,f:f32) {
+    let clamped=std.num.clamp(f,0.0,a.duration.to_f32())
+    a.time=clamped/a.duration.to_f32()
+    a.active=preceding(a,clamped)
+    a.dirty=true
+}
+
+priv fn select_key(mut a:Motion,index:u64) {
+    let frame=a.keys[index].frame
+    seek(mut a,frame.to_f32())
+    a.direction=if frame==a.duration { -1.0 } else {1.0}
+    a.playing=false
+}
+
+priv fn speed_factor(a:Motion) -> f32 {if a.speed==0 {0.5} else if a.speed==1 {1.0} else {2.0}}
+
+priv fn advance(mut a:Motion,dt:f32) {
+    let length=a.duration.to_f32()
+    let step=std.f32.min(dt,0.1)*speed_factor(a)*a.fps.to_f32()
+    let t=cursor(a)
+    if a.play_mode==0 {
+        t+=a.direction*step
+        while t>length || t<0.0 {
+            if t>length {t=2.0*length-t
+                a.direction= -1.0}
+            if t<0.0 {t= -t
+                a.direction=1.0}
+        }
+    } else if a.play_mode==1 {
+        t+=step
+        while t>=length { t-=length }
+    } else {
+        t+=step
+        if t>=length {a.playing=false}
+    }
+    seek(mut a,t)
+}
+
+priv fn capture_frame(a:Motion,index:u64) -> f32 {
+    let t=index.to_f32()*a.fps.to_f32()*speed_factor(a)/30.0
+    if a.play_mode==0 && t>a.duration.to_f32() {return 2.0*a.duration.to_f32()-t}
+    t
+}
+
+priv fn frame_count(a:Motion) -> u64 {
+    let seconds=a.duration.to_f32()/a.fps.to_f32()/speed_factor(a)
+    let ticks=std.f32.ceil(seconds*30.0*if a.play_mode==0 {2.0} else {1.0}).to_u64()
+    ticks+if a.play_mode==2 {1} else {0}
+}
+
+priv fn change_duration(mut a:Motion,requested:u64) {
+    let f=cursor(a)
+    a.duration=std.num.max(std.num.max(1,requested),a.keys[a.keys.len()-1].frame)
+    seek(mut a,f)
+    a.playing=false
+}
+
+priv fn put_key(mut a:Motion,move key:Keyframe) {
+    let f=key.frame
+    if f>a.duration {change_duration(mut a,f)}
+    let i=preceding(a,f.to_f32())
+    if a.keys[i].frame==f {a.keys[i]=move key}
+    else {
+        if a.keys[i].frame<f {i+=1}
+        a.keys.insert(i,move key) catch {std.NotFound{}=>{assert false}}
+    }
+    select_key(mut a,i)
+}
+
+priv fn delete_key(mut a:Motion) {
+    if a.keys.len()==1 {return}
+    let i=a.active
+    let _=a.keys.remove(i) ?? keyframe(0,neutral())
+    let pick=std.num.min(i,a.keys.len()-1)
+    select_key(mut a,pick)
+}
+
+priv fn retime(mut a:Motion,i:u64,frame:u64) {
+    let lo=if i==0 {0} else {a.keys[i-1].frame+1}
+    let hi=if i+1==a.keys.len() {a.duration} else {a.keys[i+1].frame-1}
+    a.keys[i].frame=std.num.clamp(frame,lo,hi)
+    select_key(mut a,i)
+}

@@ -1,0 +1,75 @@
+Forge/3
+name=Sauron
+
+# Head, plate and weapon controls in design centimeters.
+param crown = 47 in 39..53
+param blade_span = 13.8 in 12.4..15.4
+param embers = 0 in 0..1
+param shoulder = 1.04 in 0.92..1.12
+param barbs = 1 in 0.68..1.25
+param skirt_rows = 4 in 3..5
+param train = 58 in 43..62
+param drift = 18 in 0..24
+param haft_angle = -90 in -115..-64
+param flanges = 6 in 5..8
+
+use BaradDur.parts
+
+height=194
+head=89
+shoulders=118
+chest=118
+waist=122
+hips=105
+legs=102
+arms=107
+thighs=115
+sleeves=122
+arm_angle=19
+
+skin=16151C
+eyes=160F16
+brow=10101A
+haircut=none
+bangs=none
+outfit=tailored
+armor=none
+boots=high
+belt=none
+collar=none
+bracers=off
+
+paint ash=46454E
+paint darksteel=282833
+paint edge=8E8C96
+paint coal=101019
+paint smoke=34333F
+paint mail=242330
+paint velvet=1F1F28
+paint ember=D85A29
+paint bandgold=E8B24F
+lining=17151E
+cloth=23212A
+leather=211F27
+steel=595967
+bronze=484750
+gold=777580
+jewel=0D0B12
+wood=32313C
+
+wear warplate(skirt_rows)
+equip helm(crown,blade_span,embers) head
+equip cuirass() chest at=0,0,-14.55
+equip gorget() chest at=0,0,-14.55
+equip girdle() waist at=0,1,-0.5
+equip mailfall() waist at=0,0,0
+equip greatcloak(train,drift) back at=0,0,1
+equip pauldron(1,barbs) left_shoulder scale=shoulder
+equip pauldron(-1,barbs) right_shoulder scale=shoulder
+equip gauntlet(1) left_wrist turn=0,0,19
+equip gauntlet(-1) right_wrist turn=0,0,-19
+equip greave(1) left_knee
+equip greave(-1) right_knee
+equip sabaton(1) left_foot
+equip sabaton(-1) right_foot
+equip mace(flanges) right_hand turn=10,0,haft_angle

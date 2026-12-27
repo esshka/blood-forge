@@ -1,0 +1,53 @@
+namespace forge
+
+test "both soles hold world position and orientation over a complete squat" {
+    let b=measure(defaults())
+    let m=avatar(b,false)
+    let a=new_motion()
+    a.keys[1].angles=preset(4)
+    let initial=skeleton(b,angle_frame(a))
+    for side in 0..2 {a.pins[side]=floor_goal(initial[effector(2+side)])}
+    for frame in 0..33 {
+        let rig=skeleton(b,angle_frame(a))
+        let err=solve_contacts(m.weights,m.points,mut rig,a)
+        assert err<0.0001
+        for id in [effector(2),effector(3)] {
+            assert length3(sub(rig[id].pivot,initial[id].pivot))<0.0001
+            assert length3(sub(rig[id+1].tip,initial[id+1].tip))<0.0001
+            assert std.f32.abs(sole_height(m.weights,m.points,rig,id))<0.00001
+        }
+        advance(mut a,0.1)
+    }
+}
+
+test "a planted foot stays put through body rotation and a one-legged step" {
+    let b=measure(defaults())
+    let m=avatar(b,true)
+    let a=new_motion()
+    a.keys[1].angles=preset(3)
+    a.keys[1].angles[0]=37
+    let rest=skeleton(b,angle_frame(a))
+    a.pins[1]=floor_goal(rest[50])
+    for i in 0..17 {
+        a.time=i.to_f32()/16.0
+        let rig=skeleton(b,angle_frame(a))
+        let err=solve_contacts(m.weights,m.points,mut rig,a)
+        assert err<0.0001
+        assert length3(sub(rig[51].tip,rest[51].tip))<0.0001
+        assert sole_height(m.weights,m.points,rig,27)> -0.0001
+    }
+}
+
+test "a single foot target does not snap the ankle at the opposite key" {
+    let b=measure(defaults())
+    let m=avatar(b,false)
+    let a=new_motion()
+    a.keys[0].angles=preset(3)
+    a.keys[1].targets[2]=Goal{enabled:true,p:xyz(0.09,0.28,0.08),angle:0.0}
+    let start=skeleton(b,angle_frame(a))
+    let _=solve_contacts(m.weights,m.points,mut start,a)
+    a.time=0.001
+    let next=skeleton(b,angle_frame(a))
+    let _=solve_contacts(m.weights,m.points,mut next,a)
+    assert length3(sub(next[28].tip,start[28].tip))<0.0001
+}

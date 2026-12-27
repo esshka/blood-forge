@@ -1,0 +1,41 @@
+namespace forge
+
+test "XPBD compliance scales by dt squared and persists across iterations" {
+    let nodes:Vec<MassPoint>=[particle(xyz(0.0,1.0,0.0),0.0),particle(xyz(2.0,1.0,0.0),1.0)]
+    let link=ThreadLink{a:0,b:1,length:1.0,compliance:0.0001,lambda:0.0}
+    for _ in 0..8 {project_link(mut nodes,mut link,0.01)}
+    assert nodes[0].x.x==0.0 && std.f32.abs(nodes[1].x.x-1.5)<0.00001
+    assert std.f32.abs(link.lambda+0.5)<0.00001
+    nodes[1].x.x=2.0
+    link.lambda=0.0
+    project_link(mut nodes,mut link,0.005)
+    assert std.f32.abs(nodes[1].x.x-1.8)<0.00001
+}
+
+test "wind, gravity, contacts and moving pins are repeatable" {
+    let w=calm()
+    w.wind=xyz(2.0,0.0,0.0)
+    w.gust=0.7
+    let f=linen()
+    f.follow=0.0
+    let nodes:Vec<MassPoint>=[particle(xyz(0.0,1.0,0.0),0.0),particle(xyz(0.0,0.1,0.0),1.0/f.mass)]
+    nodes[0].goal.x=0.1
+    let mesh=Lattice{nodes:move nodes,links:[]}
+    let repeatable=mesh.clone()
+    for i in 0..120 {
+        step_fabric(mut mesh,f,w,[],i.to_f32()/120.0,1.0/120.0)
+        step_fabric(mut repeatable,f,w,[],i.to_f32()/120.0,1.0/120.0)
+        update_velocity(mut mesh,f,1.0/120.0)
+        update_velocity(mut repeatable,f,1.0/120.0)
+        assert mesh.nodes[0].x.x==0.1 && mesh.nodes[1].x.y>=f.thickness
+        assert length3(sub(mesh.nodes[1].x,repeatable.nodes[1].x))==0.0
+    }
+    assert mesh.nodes[1].x.x>0.2 && mesh.nodes[1].x.y==f.thickness
+    let proxy=capsule(xyz(0.0,0.0,0.0),xyz(0.0,1.0,0.0),0.1,0.2)
+    for x in [0.0f32,0.01,0.4] {
+        let p=particle(xyz(x,0.5,0.0),1.0)
+        repel(mut p,[proxy],0.01)
+        assert length3(sub(p.x,xyz(0.0,0.5,0.0)))>=0.15999
+        if x==0.4 {assert p.x.x==0.4}
+    }
+}

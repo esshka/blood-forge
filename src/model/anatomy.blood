@@ -1,0 +1,242 @@
+namespace forge
+
+// Construction space is centimetres at 170 cm. Scale to metres only after assembly.
+priv const INK: u64 = 0
+priv const NAVY: u64 = 1
+priv const PEARL: u64 = 2
+priv const BLUE: u64 = 3
+priv const ICE: u64 = 4
+priv const SKIN: u64 = 5
+priv const HAIR: u64 = 6
+priv const SLATE: u64 = 7
+priv const IRIS: u64 = 8
+priv const ROSE: u64 = 9
+priv const SNOW: u64 = 10
+priv const INDIGO: u64 = 11
+priv const GLOVE: u64 = 12
+
+priv fn fabric() -> Vec<Rgb> {
+    [rgb(30,34,54),rgb(68,78,111),rgb(233,240,252),rgb(56,103,233),
+     rgb(79,240,222),rgb(255,222,205),rgb(45,49,91),rgb(116,133,167),
+     rgb(51,133,198),rgb(167,80,87),rgb(255,255,255),rgb(69,74,133),rgb(65,68,86)]
+}
+
+priv fn defaults() -> Vec<i32> { [170,100,100,100,100,100,100,100,100,100,13] }
+priv fn minima() -> Vec<i32> { [148,89,86,84,85,86,90,85,82,80,8] }
+priv fn maxima() -> Vec<i32> { [194,117,118,118,122,118,110,115,119,122,70] }
+
+@derive(Copy)
+priv struct Body {
+    height: f32, head: f32, shoulders: f32, chest: f32, waist: f32, hips: f32
+    legs: f32, arms: f32, thighs: f32, sleeves: f32, angle: f32
+    chin: f32, shoulder_y: f32, shoulder_x: f32, hip_y: f32
+}
+
+priv fn measure(p: Vec<i32>) -> Body {
+    let head = p[1].to_f32()*0.01
+    let chin = 170.0 - 24.0*head
+    let legs = p[6].to_f32()*0.01
+    Body {
+        height:p[0].to_f32(), head, shoulders:p[2].to_f32()*0.01, chest:p[3].to_f32()*0.01,
+        waist:p[4].to_f32()*0.01, hips:p[5].to_f32()*0.01, legs,
+        arms:p[7].to_f32()*0.01, thighs:p[8].to_f32()*0.01, sleeves:p[9].to_f32()*0.01,
+        angle:p[10].to_f32()*0.017453293, chin, shoulder_y:chin-9.0,
+        shoulder_x:p[2].to_f32()*0.139, hip_y:91.0*legs
+    }
+}
+
+@derive(Copy)
+priv struct Section { x:f32, y:f32, z:f32, w:f32, d:f32 }
+
+priv fn sec(x:f32,y:f32,z:f32,w:f32,d:f32) -> Section { Section {x,y,z,w,d} }
+
+// Interpolate the section centres as well as their radii for the spinal and calf curves.
+priv fn cubic(a:f32,b:f32,c:f32,d:f32,t:f32) -> f32 {
+    b + 0.5*t*((c-a)+t*((2.0*a-5.0*b+4.0*c-d)+t*(3.0*(b-c)+d-a)))
+}
+
+priv fn sample(rows:Vec<Section>,j:u64,t:f32) -> Section {
+    let a = rows[if j == 0 { 0 } else { j-1 }]
+    let b = rows[j]
+    let c = rows[j+1]
+    let d = rows[std.num.min(rows.len()-1,j+2)]
+    sec(cubic(a.x,b.x,c.x,d.x,t),cubic(a.y,b.y,c.y,d.y,t),cubic(a.z,b.z,c.z,d.z,t),
+        cubic(a.w,b.w,c.w,d.w,t),cubic(a.d,b.d,c.d,d.d,t))
+}
+
+priv fn connect(mut m: Mesh, low:Vec<u64>, high:Vec<u64>, paint:u64) {
+    let n = low.len()
+    for i in 0..n {
+        let k = (i+1)%n
+        face(mut m,low[i],low[k],high[k],paint)
+        face(mut m,low[i],high[k],high[i],paint)
+    }
+}
+
+priv fn lid(mut m:Mesh, ids:Vec<u64>, top:bool, paint:u64) {
+    for i in 1..(ids.len()-1) {
+        if top { face(mut m,ids[0],ids[i],ids[i+1],paint) }
+        else { face(mut m,ids[0],ids[i+1],ids[i],paint) }
+    }
+}
+
+priv fn section_points(mut m:Mesh, s:Section, n:u64) -> Vec<u64> {
+    let ids:Vec<u64> = []
+    for i in 0..n {
+        let angle:f32 = 6.2831853*i.to_f32()/n.to_f32()
+        let x = std.f32.sin(angle)
+        let z = std.f32.cos(angle)
+        ids.push(m.points.len())
+        m.points.push(xyz(s.x+x*s.w,s.y,s.z+z*s.d))
+    }
+    ids
+}
+
+// A smooth closed swept mesh for gloves, hair locks, shoes and sleeves.
+priv fn sweep(mut m:Mesh, rows:Vec<Section>, n:u64, steps:u64, paint:u64) {
+    let last = (rows.len()-1)*steps
+    let prev:Vec<u64> = []
+    for i in 0..=last {
+        let s = if i == last { rows[rows.len()-1] } else { sample(rows,i/steps,(i%steps).to_f32()/steps.to_f32()) }
+        let ids = section_points(mut m,s,n)
+        if i == 0 { lid(mut m,ids,false,paint) } else { connect(mut m,prev,ids,paint) }
+        prev = move ids
+    }
+    lid(mut m,prev,true,paint)
+}
+
+priv fn waist_y(b:Body,t:f32) -> f32 { b.hip_y + t*(b.shoulder_y-b.hip_y) }
+
+priv fn trunk_rows(b:Body) -> Vec<Section> {
+    let w = b.waist
+    let h = b.hips
+    let c = b.chest
+    let s = b.shoulders
+    let rows:Vec<Section> = [
+        sec(0.0,b.hip_y,0.0,15.5*h,10.2*h),
+        sec(0.0,waist_y(b,0.10),0.5,14.6*h,9.8*h),
+        sec(0.0,waist_y(b,0.23),1.0,12.3*(h+w)*0.5,8.7*(h+w)*0.5),
+        sec(0.0,waist_y(b,0.44),1.65,9.12*w,7.0*w),
+        sec(0.0,waist_y(b,0.53),1.23,9.6*w,7.2*w),
+        sec(0.0,waist_y(b,0.62),1.0,10.6*(w+c)*0.5,7.94*(w+c)*0.5),
+        sec(0.0,waist_y(b,0.717),1.79,11.57*c,9.79*c),
+        sec(0.0,waist_y(b,0.773),1.62,11.89*c,10.32*c),
+        sec(0.0,waist_y(b,0.855),0.42,11.9*(0.3*c+0.7*s),9.12*c),
+        sec(0.0,waist_y(b,0.942),-0.23,12.17*s,8.4),
+        sec(0.0,b.shoulder_y+0.1,-0.58,12.3*s,7.06),
+        sec(0.0,b.shoulder_y+2.36,-0.69,11.88*s,5.6),
+        sec(0.0,b.shoulder_y+3.9,-0.55,7.35,4.24),
+        sec(0.0,b.shoulder_y+5.1,-0.45,4.36,4.1),
+        sec(0.0,b.chin+3.4,0.36,3.8,3.8)
+    ]
+    rows
+}
+
+priv fn trunk_mesh(mut m:Mesh,b:Body) -> Vec<u64> {
+    let rows=trunk_rows(b)
+    let start = section_points(mut m,rows[0],32)
+    let armholes:Vec<u64> = []
+    let prev = start.clone()
+    for j in 0..(rows.len()-1) {
+        for k in 1..=4 {
+            let row = sample(rows,j,k.to_f32()*0.25)
+            let level=j*4+k
+            let ids=chest_ring(mut m,row,level)
+            if level>=32 && level<=44 { for id in ids { armholes.push(id) } }
+            for i in 0..32 {
+                let a = (i+1)%32
+                let side = if i<16 { i } else { 31-i }
+                if j>=8 && j<11 && side>=5 && side<11 { continue }
+                let panel = if j<=1 { NAVY } else if j<=4 { INK }
+                    else if j==5 { if k==2 { BLUE } else { INK } }
+                    else if j>=12 { if j==12 && k==3 { ICE } else { INK } }
+                    else if side==0 && j>=8 { INK }
+                    else if side==4 || side==11 { if j>=7 {INK} else {BLUE} }
+                    else if side>4 && side<11 { NAVY } else { PEARL }
+                face(mut m,prev[i],prev[a],ids[a],panel)
+                face(mut m,prev[i],ids[a],ids[i],panel)
+            }
+            prev = move ids
+        }
+    }
+    lid(mut m,prev,true,INK)
+    bind_trunk(mut m,b)
+    arm(mut m,b,1.0,armholes)
+    arm(mut m,b,-1.0,armholes)
+    start
+}
+
+// Both legs share the central arch. Outer half-rings use the torso indices directly.
+priv fn lower_body(mut m:Mesh,b:Body,hips:Vec<u64>) {
+    let seam:Vec<u64> = [hips[0]]
+    for i in 1..16 {
+        let a:f32 = 3.14159265*i.to_f32()/16.0
+        seam.push(m.points.len())
+        m.points.push(xyz(0.0,b.hip_y-8.4*b.legs*std.f32.sin(a),10.2*b.hips*std.f32.cos(a)))
+    }
+    seam.push(hips[16])
+    bind_to(mut m,PELVIS,1.0)
+    for side in 0..2 {
+        let s:f32 = side.to_f32()*2.0-1.0
+        let x = s*(6.65+2.5*(b.hips-1.0))
+        let kx = s*(7.58+3.2*(b.hips-1.0))
+        let t = b.thighs
+        let scale = (b.hip_y-10.0)/81.0
+        let thigh_center=s*std.f32.max(8.18*b.hips,6.87*t+0.36)
+        let rows:Vec<Section> = [
+            sec(x,10.0,-2.55,3.25,3.49),sec(x,15.0,-2.73,3.13,3.24),
+            sec(x,18.0,-2.50,2.98,2.93),sec(x,24.0,-2.07,3.13,3.14),
+            sec(x*1.057,31.5,-1.76,3.78,4.08),sec(kx,37.0,-1.45,4.39,4.57),
+            sec(kx*1.055,41.7,-0.93,4.68,4.95),sec(kx*1.02,45.2,-0.35,4.44,4.73),
+            sec(kx*0.984,48.15,0.61,4.09,4.37),sec(kx*0.955,50.35,1.01,4.18,4.43),
+            sec(kx*0.95,51.8,1.13,4.31,4.46),sec(kx*0.956,53.34,1.07,4.20,4.53),
+            sec(kx*0.973,55.86,0.73,4.53,4.82),sec(kx,59.8,0.60,4.86,5.23),
+            sec(kx*1.036,65.0,0.51,5.57*(0.38+0.62*t),6.13*t),
+            sec(thigh_center,71.2,0.37,6.59*t,7.43*t),
+            sec(s*std.f32.max(8.18*b.hips,3.53*(t+b.hips)+0.33),76.7,0.18,3.53*(t+b.hips),8.21*t),
+            sec(s*7.93*b.hips,80.5,0.0,7.46*b.hips,8.98*b.hips)
+        ]
+        let prev:Vec<u64> = []
+        let end=(rows.len()-1)*3
+        for i in 0..=end {
+            let r=if i==end {rows[rows.len()-1]} else {sample(rows,i/3,(i%3).to_f32()/3.0)}
+            let level=r.y
+            r.y=10.0+(level-10.0)*scale
+            let ids=leg_section(mut m,r,level,s)
+            if i==0 { lid(mut m,ids,false,INK) }
+            else {
+                for j in 0..32 {
+                    let k = (j+1)%32
+                    let ix = if side==0 {31-j} else {j}
+                    let paint = leg_panel(level,ix,side)
+                    face(mut m,prev[j],prev[k],ids[k],paint)
+                    face(mut m,prev[j],ids[k],ids[j],paint)
+                }
+            }
+            prev = move ids
+        }
+        let top:Vec<u64> = []
+        for i in 0..32 {
+            if (side==1 && i<=16) || (side==0 && i>=16) { top.push(hips[i]) }
+            else { top.push(seam[if side==0 {i} else {32-i}]) }
+        }
+        blend_hip(mut m,prev,top)
+        bind_leg(mut m,b,s)
+        shoe(mut m,x)
+        while m.weights.len()<m.points.len() {
+            let p=m.points[m.weights.len()]
+            m.weights.push(Influence{joint:limb_start(s)+22,weight:ramp(p.z,5.3,10.9)})
+        }
+    }
+}
+
+priv fn shoe(mut m:Mesh,x:f32) {
+    let base=m.points.len()
+    sweep(mut m,[sec(x,0.0,5.75,4.35,11.55),sec(x,1.0,5.75,4.76,11.94),
+        sec(x,2.13,5.75,4.74,11.9)],24,2,INK)
+    sweep(mut m,[sec(x,1.86,5.75,4.65,11.78),sec(x,4.4,5.9,4.32,11.2),
+        sec(x,6.38,3.12,4.01,8.47),sec(x,9.42,0.30,3.68,5.09),
+        sec(x,13.5,-0.1,3.55,4.12),sec(x,15.2,-0.23,3.65,4.23)],24,3,NAVY)
+    pod(mut m,xyz(x,11.37,4.27),xyz(2.85,1.14,0.75),0.0,BLUE)
+    for i in base..m.points.len() { m.points[i].z-=2.55 }
+}

@@ -1,0 +1,39 @@
+namespace forge
+
+priv fn actor_mesh(d:Design,b:Body,hair:bool) -> Mesh {
+    let m=empty_mesh()
+    let hips=trunk_mesh(mut m,b)
+    lower_body(mut m,b,hips)
+    let kit=d.options
+    base_layer(mut m,b,if d.plan.modular {choice(d.plan,"outfit")} else {"ranger"})
+    if d.plan.modular {costume(mut m,d,b)}
+    else {
+        if kit[MAIL]>0 {chain_mail(mut m,b,kit[MAIL])}
+        sash(mut m,b)
+        for side in [1.0f32,-1.0] {
+            bracers(mut m,b,side)
+            tall_boot(mut m,b,side)
+        }
+    }
+    if !d.plan.patterns.is_empty() {sew_outfit(mut m,b,d.plan.patterns)}
+    if kit[CLOAK]>0 {mantle(mut m,b,kit[CLOAK].to_f32())}
+    if !d.plan.modular {cowl(mut m,b)}
+    if kit[ARROWS]>0 {quiver(mut m,b,kit[ARROWS])}
+    if d.plan.face.enabled {
+        m.morph=d.plan.portrait.morph.clone()
+        m.morph.first=m.points.len()
+        m.morph.scale=b.head*b.height/17000.0
+        let eyes=eye_shape(d.plan,0)
+        let z=wrap_face(xyz(eyes.x,eyes.y,0.18),m.morph.profile).z
+        m.morph.eye=times(xyz(0.0,eyes.y*b.head-2.0,z*b.head),b.height/17000.0)
+    }
+    attach(mut m,elf_head(d,hair),xyz(0.0,b.chin,0.0),b.head,0.0)
+    bind_to(mut m,HEAD,1.0)
+    if kit[BOW]>0 {longbow(mut m,b,kit[BOW].to_f32())}
+    dress_items(mut m,d,b,hair)
+    rig_fabrics(mut m,d,b,hair)
+    let scale=b.height/17000.0
+    for p in mut m.points {p=times(p,scale)}
+    for g in mut m.guides {for point in mut g.axis {point=times(point,scale)}}
+    m
+}

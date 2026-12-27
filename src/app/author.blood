@@ -1,0 +1,76 @@
+namespace forge
+
+// A misspelled batch option must not launch a window or silently change modes.
+priv fn check_flags(args:Vec<str>) -> str {
+    let flags:Vec<str>=["--mute","--no-dialogue","--face-view","--hair-view","--play","--no-physics","--load","--pose","--timeline","--ik","--onion","--check",
+        "--patterns","--preview","--frames","--motion","--sheet","--snapshot","--export","--turntable"]
+    let params:Vec<str>=["--character","--frame","--blend","--joint","--param","--preset"]
+    let i:u64=0
+    while i<args.len() {
+        let arg=args[i]
+        if params.contains(arg) {
+            if i+1==args.len() || args[i+1].starts_with("--") {return "Missing value for $arg"}
+            i+=2
+            continue
+        }
+        if !flags.contains(arg) && (i!=0 || arg.starts_with("--")) {return "Unknown character option $arg"}
+        i+=1
+    }
+    if args.contains("--face-view") && args.contains("--hair-view") {return "Choose either --face-view or --hair-view"}
+    let outputs:u64=0
+    for flag in ["--check","--preview","--frames","--motion","--sheet","--turntable"] {
+        if args.contains(flag) {outputs+=1}
+    }
+    if outputs>1 {return "Choose one capture or validation mode per invocation"}
+    if args.contains("--check") && (args.contains("--snapshot") || args.contains("--export") || args.contains("--patterns")) {
+        return "--check is read-only. Run writes separately"
+    }
+    ""
+}
+
+// Stable names for the same 80 degree channels as the Pose panel. The order
+// within each hand is proximal, middle, distal per digit, then five spreads.
+priv fn joint_names() -> Vec<str> {
+    let names:Vec<str>=["heading","pelvis_tilt","pelvis_roll","spine_bend","spine_twist",
+        "side_bend","neck","head_pitch","head_turn","head_tilt"]
+    let limb:Vec<str>=["clavicle","shoulder_forward","shoulder_raise","upper_arm_twist",
+        "elbow_bend","forearm_twist","wrist_flex","wrist_deviation","hip_forward",
+        "hip_out","hip_turn","knee_bend","ankle_flex","ankle_roll","toes"]
+    let fingers:Vec<str>=["index","middle","ring","little","thumb"]
+    for side in ["left","right"] {
+        for field in limb {names.push("${side}_$field")}
+        for digit in fingers {
+            for field in ["base","middle","tip"] {names.push("${side}_${digit}_$field")}
+        }
+        for digit in fingers {names.push("${side}_${digit}_spread")}
+    }
+    names
+}
+
+priv fn author_pose(args:Vec<str>,mut a:Motion,rig:Vec<Bone>) -> str {
+    let names=joint_names()
+    let edits:Vec<u64>=[]
+    let values:Vec<i32>=[]
+    for i in 0..args.len() {
+        if args[i]!="--joint" {continue}
+        if i+1>=args.len() {return "Expected --joint name=degrees"}
+        let pair=args[i+1].split("=")
+        if pair.len()!=2 {return "Expected --joint name=degrees"}
+        let id:u64=0
+        while id<CHANNELS && names[id]!=pair[0] {id+=1}
+        if id>=CHANNELS {return "Unknown joint ${pair[0]}. See --schema"}
+        if edits.contains(id) {return "Repeated joint ${pair[0]}"}
+        let v=std.num.parse_i64(pair[1]) ?? 1000
+        let (lo,hi)=limits(id)
+        if v<lo.to_i64() || v>hi.to_i64() {return "${pair[0]} must be $lo..$hi degrees"}
+        edits.push(id)
+        values.push(v.to_i32())
+    }
+    if !edits.is_empty() {
+        auto_key(mut a,rig)
+        for j in 0..edits.len() {set_channel(mut a,edits[j],values[j])}
+        a.channel=edits[0]
+        choose_bone(mut a,controlled_bone(a.channel))
+    }
+    ""
+}
