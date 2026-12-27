@@ -37,13 +37,14 @@ assert.equal(new Set(paths.map(p => p.toLowerCase())).size, files.size, 'Case co
 for (const file of ['README.md', 'LICENSE', 'THIRD_PARTY.md', 'AGENTS.md', 'CLAUDE.md',
   'connect.ps1', 'Open Sauron.cmd', 'characters/Sauron.forge', 'characters/Sauron.pose',
   'characters/BaradDur.parts', 'docs/guides/PLUGINS.md', 'docs/guides/CHARACTERS.md',
-  'docs/reference/PROCEDURAL.md', 'integrations/server.mjs', 'integrations/test.mjs',
+  'docs/reference/PROCEDURAL.md', 'integrations/test.mjs',
   'integrations/plugin/skills/forge/SKILL.md', 'scripts/check-workshop.ps1']) requireFile(file);
 if (portable) {
   requireFile('Studio.exe');
   requireFile('START.txt');
 } else {
-  for (const file of ['package.blood', 'build.ps1', 'src/app/main.blood', 'scripts/release.ps1',
+  for (const file of ['package.blood', 'build.ps1', 'src/app/main.blood', 'src/mcp/server.blood',
+    'src/mcp/install.blood', 'scripts/release.ps1',
     'scripts/render-sauron.py', '.github/workflows/ci.yml']) requireFile(file);
 }
 

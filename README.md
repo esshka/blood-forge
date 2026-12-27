@@ -14,10 +14,10 @@ Use the current Blood Forge folder if present. Otherwise clone
 https://github.com/esshka/blood-forge.git into a new folder and work there.
 Preserve existing files and edits.
 
-Follow README.md and docs/guides/PLUGINS.md for my OS. Install missing
-prerequisites from official sources, build Studio if needed, and run
-connect.ps1 for this client only (Codex or Claude). Verify the installation
-with the client’s plugin list and run node integrations/test.mjs.
+Follow README.md and docs/guides/PLUGINS.md for my OS. If Studio needs
+a build, install the missing build tools from official sources and build it.
+Run Studio --install-plugin codex or Studio --install-plugin claude for
+this client only. Verify the client’s plugin list and run Studio --check.
 
 Validate Sauron at frame 22 with crown=51 and head_turn=15, then show me
 the timeline PNG with those edits. If the plugin needs a new session,
@@ -26,13 +26,13 @@ use the CLI for this preview and tell me how to activate the plugin.
 
 ### Manual plugin installation
 
-Already have [Studio](#quick-start)? Run one command from the project root. You need Node.js 20+ and the `codex` or `claude` CLI on your PATH. On macOS, install PowerShell 7 (`pwsh`) first.
+[Build Studio](#quick-start) or extract the Windows ZIP. With the selected client CLI on your PATH, run one command from the Blood Forge folder. Studio includes the MCP server and installer. Neither requires Node.js or PowerShell on macOS.
 
 | Client | Windows · PowerShell | macOS · Terminal |
 | --- | --- | --- |
-| Codex | `.\connect.ps1 Codex` | `pwsh -File ./connect.ps1 Codex` |
-| Claude Code | `.\connect.ps1 Claude` | `pwsh -File ./connect.ps1 Claude` |
-| Both | `.\connect.ps1 Both` | `pwsh -File ./connect.ps1 Both` |
+| Codex | `.\Studio.exe --install-plugin codex` | `./Studio --install-plugin codex` |
+| Claude Code | `.\Studio.exe --install-plugin claude` | `./Studio --install-plugin claude` |
+| Both | `.\Studio.exe --install-plugin both` | `./Studio --install-plugin both` |
 
 Open a new session and ask for the [first preview](docs/guides/PLUGINS.md#first-preview). You can leave the editor closed.
 
@@ -127,14 +127,15 @@ Use `--character path/to/Name.forge` for your own design. This loads its starter
 | `src/` | Blood sources grouped by subsystem. The entry point is `src/app/main.blood`. |
 | `tests/` | Blood tests organized by the same subsystems |
 | `characters/` | Forge recipes, part libraries and animation clips |
-| `integrations/` | Shared MCP server, client manifests, skill and tests |
+| `src/mcp/` | Native stdio MCP server and plugin installer |
+| `integrations/` | Client manifests, authoring skill and transport tests |
 | `docs/` | Task guides, language reference and screenshots |
 | `scripts/` | Workshop checks, rendering, dialogue tools and packaging |
 | `exports/`, `dist/` | Local renders and release archives, both excluded from version control |
 
 ## Verification and releases
 
-Run `.\scripts\check-workshop.ps1` on Windows or `pwsh -File ./scripts/check-workshop.ps1` on macOS after building. It checks the example, parameter limits, pose round trips, OBJ output and the standalone recipes in the guides. Add `-Render` for GPU captures or `-VoiceTest` to exercise the Windows speech bridge. Tests use a temporary working directory.
+For optional development checks, run `.\scripts\check-workshop.ps1` on Windows or `pwsh -File ./scripts/check-workshop.ps1` on macOS after building. It checks the example, parameter limits, pose round trips, OBJ output and the standalone recipes in the guides. Add `-Render` for GPU captures or `-VoiceTest` to exercise the Windows speech bridge. Tests use a temporary working directory.
 
 For a source checkout, run `node scripts/check-layout.mjs` to check links, file casing and plugin metadata. See the [release guide](docs/guides/RELEASE.md) for local packaging, CI and the Windows archive.
 
