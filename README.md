@@ -1,12 +1,32 @@
 # Blood Forge
 
-**Build, pose and animate 3D characters from code.** Write a character recipe in Forge DSL or ask Codex or Claude Code to edit it, check the geometry and render a preview. The CLI, agent tools and visual editor all use the same recipe. Blood Forge is written in [Blood](https://blood-lang.org/) and runs locally on Windows x64 and Apple Silicon Macs.
+**Build, pose and animate 3D characters from code.** Write Forge DSL or ask Codex or Claude Code to edit a recipe and render it locally.
 
 [Agent quick start](#agent-quick-start) · [Build and run](#quick-start) · [Plugins](#codex-and-claude-code) · [CLI](#agent-workflow) · [Editor guide](docs/guides/EDITOR.md) · [Forge DSL](docs/reference/PROCEDURAL.md) · [License](#license)
 
 ## Agent quick start
 
-**Install the Blood Forge plugin.** From the project root, run one command for your client. You need [a built copy of Studio](#quick-start), Node.js 20+ and the `codex` or `claude` CLI on your PATH. On macOS, install PowerShell 7 (`pwsh`) first.
+**Copy this prompt into Codex or Claude Code** on Windows x64 or an Apple Silicon Mac. Start in any writable folder. The agent can clone the repository for you.
+
+```text
+Install Blood Forge and its plugin for the client I’m using now.
+Use the current Blood Forge folder if present. Otherwise clone
+https://github.com/esshka/blood-forge.git into a new folder and work there.
+Preserve existing files and edits.
+
+Follow README.md and docs/guides/PLUGINS.md for my OS. Install missing
+prerequisites from official sources, build Studio if needed, and run
+connect.ps1 for this client only (Codex or Claude). Verify the installation
+with the client’s plugin list and run node integrations/test.mjs.
+
+Validate Sauron at frame 22 with crown=51 and head_turn=15, then show me
+the timeline PNG with those edits. If the plugin needs a new session,
+use the CLI for this preview and tell me how to activate the plugin.
+```
+
+### Manual plugin installation
+
+Already have [Studio](#quick-start)? Run one command from the project root. You need Node.js 20+ and the `codex` or `claude` CLI on your PATH. On macOS, install PowerShell 7 (`pwsh`) first.
 
 | Client | Windows · PowerShell | macOS · Terminal |
 | --- | --- | --- |
@@ -14,20 +34,13 @@
 | Claude Code | `.\connect.ps1 Claude` | `pwsh -File ./connect.ps1 Claude` |
 | Both | `.\connect.ps1 Both` | `pwsh -File ./connect.ps1 Both` |
 
-**Ask for a preview.** Open the project in a new Codex or Claude Code session and paste this prompt. You can leave the editor closed.
-
-```text
-Use Blood Forge to preview Sauron at frame 22 with crown=51 and head_turn=15.
-Validate the pose, confirm both values and show me the rendered timeline.
-Keep the recipe and my saved pose unchanged.
-If the plugin is unavailable, use the CLI example in docs/guides/PLUGINS.md.
-```
-
-If the tools are missing, restart the client or follow the [CLI preview instructions](docs/guides/PLUGINS.md#first-preview).
+Open a new session and ask for the [first preview](docs/guides/PLUGINS.md#first-preview). You can leave the editor closed.
 
 ![Blood Forge showing the Sauron sample at frame 22, with arm controls, five keyframes and a cubic easing curve](docs/assets/pose-editor.png)
 
 ## Quick start
+
+Blood Forge is written in [Blood](https://blood-lang.org/). The CLI, agent tools and visual editor all use the same recipe.
 
 **Windows ZIP** — Extract the whole archive to a writable folder. If `Studio.exe` is present, open it and skip the build. Keep the `characters/` directory beside it.
 
