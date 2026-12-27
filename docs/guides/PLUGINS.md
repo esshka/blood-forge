@@ -2,27 +2,48 @@
 
 Follow the [agent quick start](../../README.md#agent-quick-start) to install the plugin for your client and ask for a first preview.
 
-The plugin exposes the local Studio executable over the [Model Context Protocol](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports). Both clients share one [server](../../integrations/server.mjs) and one [authoring skill](../../integrations/plugin/skills/forge/SKILL.md). The server uses standard input and output. It needs no API token, network listener or npm install. Your AI client still controls its own model connection and permissions.
+Both clients launch `Studio --mcp` and share the [authoring skill](../../integrations/plugin/skills/forge/SKILL.md). The [Model Context Protocol](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports) server runs inside Studio and exchanges JSON over standard input and output. It needs no network listener, API token or JavaScript runtime. Your AI client manages its own model connection and permissions.
 
 ## Install
 
-Use the prebuilt Windows application or [build Studio](../../README.md#quick-start) on Windows or macOS. Install Node.js 20 or newer. Open PowerShell in the project directory. On macOS use PowerShell 7 (`pwsh`). Run the command for the client you want to configure.
+Extract the Windows ZIP or [build Studio](../../README.md#quick-start). Run one command from the project folder with the selected client CLI on your PATH.
 
-| Client | Command |
-| --- | --- |
-| Codex | `.\connect.ps1 Codex` |
-| Claude Code | `.\connect.ps1 Claude` |
-| Both | `.\connect.ps1 Both` |
+| Client | Windows · PowerShell | macOS · Terminal |
+| --- | --- | --- |
+| Codex | `.\Studio.exe --install-plugin codex` | `./Studio --install-plugin codex` |
+| Claude Code | `.\Studio.exe --install-plugin claude` | `./Studio --install-plugin claude` |
+| Both | `.\Studio.exe --install-plugin both` | `./Studio --install-plugin both` |
 
-The selected client's CLI must be on PATH. The installer registers the local marketplace `forge-local` and installs `blood-forge@forge-local` in the selected user profile. Open a new session after installation. If the tools are missing, restart the client and check its plugin settings.
+Studio registers the local marketplace `forge-local` and installs `blood-forge@forge-local` in the selected user profile. Open a new session after installation. If the tools are missing, restart the client and check its plugin settings.
 
-To inspect the files before registering anything, run `.\connect.ps1 -PrepareOnly`. The script prints the generated marketplace path under `.deps`. The generated MCP configuration contains absolute paths to Node and the bridge in this checkout. Keep that folder and checkout in place while connected. If you move the project, disconnect the previous marketplace and run setup again.
+Append `--prepare-only` to any command to generate the marketplace without running client commands. Studio prints the marketplace path under `.deps`. The generated `plugins/blood-forge/.mcp.json` contains the absolute path to Studio with `["--mcp"]` as its arguments. Studio looks for `characters/` beside its executable even when the client opens a different workspace.
+
+If you move the project or upgrade from the Node.js bridge, [disconnect](#disconnect) the old installation and run the command above again. Existing PowerShell scripts can still use `.\connect.ps1` as a wrapper.
 
 ## First preview
 
-For the [quick start](../../README.md#agent-quick-start), call `forge_catalog` to confirm the connected project. Use `forge_check` with the edits below, omitting `view`. Verify `valid`, `frame`, `params.crown` and `angles.head_turn`. Send the same edits to `forge_preview` with `view` set to `timeline` and show the returned PNG.
+For the [quick start](../../README.md#agent-quick-start), call `forge_catalog` to confirm the connected project. Read `forge_schema` for the available controls and joints. Use `forge_check` with the edits below, omitting `view`. Verify `valid`, `frame`, `params.crown` and `angles.head_turn`. Send the same edits to `forge_preview` with `view` set to `timeline` and show the returned PNG.
 
-If the tools are unavailable in the current session, run this PowerShell block from the project root. It uses the bundled clip and writes the preview into a new folder under `exports/`. It leaves existing renders and working poses untouched.
+If the client needs a new session, use the CLI from the project root. Both examples copy the bundled pose into a fresh folder under `exports/` and leave the working pose untouched.
+
+**macOS Terminal**
+
+```sh
+(
+  set -e
+  mkdir -p exports
+  out=$(mktemp -d "$PWD/exports/preview-XXXXXX")
+  cp characters/Sauron.pose "$out/"
+  cd "$out"
+  set -- --character ../../characters/Sauron.forge --pose --frame 22 --param crown=51 --joint head_turn=15
+  ../../Studio --schema
+  ../../Studio "$@" --check
+  ../../Studio "$@" --timeline --preview
+  echo "$PWD/Sauron-editor.png"
+)
+```
+
+**Windows PowerShell**
 
 ```powershell
 $studio = if ($IsMacOS) { (Resolve-Path ./Studio).Path } else { (Resolve-Path .\Studio.exe).Path }
@@ -71,11 +92,17 @@ The last four tools accept the same edit fields. This is an example of the argum
 
 For additional characters, put `Name.forge`, its sibling libraries and an optional `Name.pose` in `characters/`. Use the recipe's **name** as the file stem. The plugin accepts recipe names from the catalog and numeric maps for `params`, `joints` and `blends`. Studio validates the ranges. Previews need a desktop graphics context.
 
-The bridge launches Studio per operation. It cannot read unsaved edits in another window. Save changes in Studio before using them elsewhere. Keep the source recipe and parts alongside exported snapshots when moving a project. Review the recipe's contents before sharing JSON or images with an AI service.
+Studio checks recipes in the server process. It runs renders, exports and visible windows in separate processes with independent working folders. It cannot read unsaved edits in another window. Save changes in Studio before using them elsewhere. Keep the source recipe and parts alongside exported snapshots when moving a project. Review the recipe's contents before sharing JSON or images with an AI service.
 
 ## Verify
 
-Run these checks from a built checkout.
+Run `./Studio --check` on macOS or `.\Studio.exe --check` on Windows to validate the bundled recipe. To test the server directly, send one JSON request per line to `Studio --mcp`. Requests are limited to 1 MiB each.
+
+```sh
+echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | ./Studio --mcp
+```
+
+Developers can also run the transport tests with Node.js 20+ from a built checkout.
 
 ```powershell
 node integrations/test.mjs

@@ -1,0 +1,52 @@
+namespace forge
+
+test "MCP converts numeric arguments into strict Studio flags" {
+    let args=std.json.decode<std.json.Value>("{\"frame\":22,\"params\":{\"crown\":51},\"joints\":{\"head_turn\":-15.0},\"blends\":{\"hello\":0.5}}")?
+    let edit=parse_mcp_edit("forge_check",args)?
+    assert edit.character=="Sauron" && edit.frame==22
+    assert edit.flags.contains("crown=51") && edit.flags.contains("head_turn=-15")
+    assert edit.flags.contains("hello=0.5")
+    assert check_flags(edit.flags).is_empty()
+}
+
+test "MCP rejects paths, unknown tools and unsupported edits before any file access" {
+    for input in ["null","[]","{\"character\":\"../escape\"}","{\"frame\":4194304}","{\"frame\":0.5}",
+        "{\"params\":{\"--export\":1}}","{\"joints\":{\"head_turn\":0.5}}","{\"blends\":{\"hello\":null}}",
+        "{\"view\":\"side\"}","{\"executable\":\"other\"}"] {
+        let args=std.json.decode<std.json.Value>(input)?
+        let bad=try parse_mcp_edit("forge_open",args)
+        assert bad is .Err
+    }
+    let empty=std.json.decode<std.json.Value>("{}")?
+    let unknown=try parse_mcp_edit("forge_other",empty)
+    assert unknown is .Err
+    let missing=try mcp_schema("forge3..geometry")
+    assert missing is .Err
+}
+
+test "MCP catalog reads only regular recipes and sibling clips" {
+    provide {std.sys.MemFs} {
+        std.sys.Fs.make_dir_all("/recipes/Fake.forge")?
+        for file in ["Bob.forge","Bob.pose","Ann.forge","Bad name.forge","Solo.pose"] {
+            std.sys.write_text("/recipes/$file","")?
+        }
+        let recipes=mcp_catalog("/recipes")?
+        assert recipes.len()==2
+        assert recipes[0].character=="Ann" && !recipes[0].clip
+        assert recipes[1].character=="Bob" && recipes[1].clip
+    }
+}
+
+test "MCP replies preserve IDs, skip notifications and recover from malformed requests" {
+    provide {Ray,std.sys.Host} {
+        let ping="{\"jsonrpc\":\"2.0\",\"id\":\"a\\\"b\",\"method\":\"ping\"}"
+        let response=mcp_reply("","",ping)
+        assert response=="{\"jsonrpc\":\"2.0\",\"id\":\"a\\\"b\",\"result\":{}}"
+        assert mcp_reply("","","{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}").is_empty()
+        assert mcp_reply("","","{").contains("-32700")
+        assert mcp_reply("","","{}").contains("-32600")
+        assert mcp_reply("","","{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"unknown\"}").contains("-32601")
+        let listing=std.json.decode<std.json.Value>(mcp_tools())?
+        assert listing.get("tools")?.at(5)?.get("name")? == (.Str{value:"forge_open"})
+    }
+}

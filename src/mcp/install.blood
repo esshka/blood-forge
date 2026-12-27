@@ -1,0 +1,72 @@
+namespace forge
+
+// Place absolute paths only in the generated local marketplace. Plugin caches
+// can move independently of the executable and the character library.
+priv fn prepare_marketplace(exe:str,root:str) -> str needs {std.sys.Fs} fails {std.sys.IoError} {
+    let source=mcp_path(root,"integrations")
+    let market=mcp_path(root,".deps/forge-marketplace")
+    let plugin=mcp_path(market,"plugins/blood-forge")
+    for folder in [".agents/plugins",".claude-plugin"] {
+        std.sys.Fs.make_dir_all(mcp_path(market,folder))?
+    }
+    for file in [".codex-plugin/plugin.json",".claude-plugin/plugin.json","skills/forge/SKILL.md"] {
+        let target=mcp_path(plugin,file)
+        let dir=std.path.parent_in(std.path.host_flavor(),target) ?? ""
+        std.sys.Fs.make_dir_all(dir)?
+        let _copied=std.sys.Fs.copy_file(mcp_path(source,"plugin/$file"),target)?
+    }
+    let _codex=std.sys.Fs.copy_file(mcp_path(source,"codex-marketplace.json"),mcp_path(market,".agents/plugins/marketplace.json"))?
+    let _claude=std.sys.Fs.copy_file(mcp_path(source,"claude-marketplace.json"),mcp_path(market,".claude-plugin/marketplace.json"))?
+    let _license=std.sys.Fs.copy_file(mcp_path(root,"LICENSE"),mcp_path(plugin,"LICENSE"))?
+    let config="{\"mcpServers\":{\"blood-forge\":{\"command\":${std.json.encode(exe)},\"args\":[\"--mcp\"]}}}\n"
+    std.sys.write_text(mcp_path(plugin,".mcp.json"),config)?
+    market
+}
+
+priv fn plugin_command(client:str,move args:Vec<str>) needs {std.sys.Process} fails {std.sys.IoError,std.sys.Nonzero} {
+    let cmd=std.sys.command(client)
+    cmd.args=move args
+    cmd.stdout=.Inherit
+    cmd.stderr=.Inherit
+    let _output=std.sys.Process.run(cmd)?
+}
+
+priv fn register_plugin(client:str,market:str) needs {std.sys.Process} fails {std.sys.IoError,std.sys.Nonzero} {
+    if client=="claude" {
+        plugin_command(client,["plugin","validate",market.clone()])?
+        plugin_command(client,["plugin","validate",mcp_path(market,"plugins/blood-forge")])?
+    }
+    plugin_command(client,["plugin","marketplace","add",market.clone()])?
+    let verb=if client=="claude" {"install"} else {"add"}
+    plugin_command(client,["plugin",verb,"blood-forge@forge-local"])?
+}
+
+priv fn install_plugin(exe:str,root:str,args:Vec<str>) -> u8 needs {std.sys.Fs,std.sys.Process,std.sys.Stdio} {
+    if args[0]!="--install-plugin" || args.len()<2 || args.len()>3 ||
+        (args.len()==3 && args[2]!="--prepare-only") ||
+        (args[1]!="codex" && args[1]!="claude" && args[1]!="both") {
+        std.sys.Stdio.eprintln("Usage: Studio --mcp | --install-plugin codex|claude|both [--prepare-only]")
+        return 2
+    }
+    try {
+        let market=prepare_marketplace(exe,root)?
+        if args.len()==3 {
+            std.sys.Stdio.write_out("$market\n")?
+        } else {
+            for client in ["codex","claude"] {
+                if args[1]==client || args[1]=="both" {register_plugin(client,market)?}
+            }
+            std.sys.Stdio.write_out("Connected ${args[1]} to $root. Open a new session to use Blood Forge.\n")?
+        }
+        0
+    } catch {
+        std.sys.IoError {kind,path} => {
+            std.sys.Stdio.eprintln("Plugin setup failed at $path (${kind.message()}). Check the installation folder and client CLI on PATH.")
+            1
+        },
+        std.sys.Nonzero {..} => {
+            std.sys.Stdio.eprintln("Plugin setup failed. Check the client output above.")
+            1
+        }
+    }
+}

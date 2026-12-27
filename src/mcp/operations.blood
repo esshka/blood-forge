@@ -1,0 +1,148 @@
+namespace forge
+
+priv fn mcp_path(folder:str,child:str) -> str {
+    std.path.join_in(std.path.host_flavor(),folder,child)
+}
+
+@derive(std.Json)
+priv struct McpRecipe { character:str, clip:bool }
+
+priv fn mcp_catalog(folder:str) -> Vec<McpRecipe> needs {std.sys.Fs} fails {std.sys.IoError} {
+    let recipes:Vec<McpRecipe>=[]
+    for entry in std.sys.Fs.list(folder)? {
+        if entry.kind!=.File || !entry.name.ends_with(".forge") {continue}
+        let name=entry.name[0..entry.name.len()-6]
+        if !symbol_id(name) {continue}
+        let pose=mcp_path(folder,"$name.pose")
+        let clip=false
+        if std.sys.Fs.exists(pose)? {clip=std.sys.Fs.lstat(pose)?.kind==.File}
+        recipes.push(McpRecipe{character:name.clone(),clip})
+    }
+    recipes.sort_by { a,b => std.text.cmp(a.character,b.character) }
+    recipes
+}
+
+// Capture the same read-only check as the CLI without writing to the RPC pipe.
+// Only the catalog's sibling pose can be read, never the caller's working pose.
+priv fn mcp_check(flags:Vec<str>,clip:str) -> str needs {Ray,std.sys.Fs} fails {McpError,std.sys.IoError,std.Malformed} {
+    let args=flags.clone()
+    args.push("--check")
+    provide {std.sys.Stdio.Capture} {
+        let status=studio(args,clip)?
+        let report=std.sys.Stdio.Capture.stdout_text()?.trim()
+        if status!=0 {fail McpError{message:report}}
+        report
+    }
+}
+
+priv fn mcp_workdir(root:str,retain:bool) -> str needs {std.sys.Fs,std.sys.Env} fails {std.sys.IoError} {
+    let base=if retain {mcp_path(root,"exports")} else {std.sys.temp_dir()}
+    if retain {std.sys.Fs.make_dir_all(base)?}
+    let (pid,nonce)=std.sys.Fs.temp_seed("forge")
+    let folder=mcp_path(base,"forge-$pid-$nonce")
+    std.sys.Fs.create_dir_mode(folder,448)?
+    folder
+}
+
+priv fn discard_workdir(path:str) needs {std.sys.Fs,std.sys.Stdio} {
+    std.sys.Fs.remove_tree(path) catch {
+        std.sys.IoError {kind,..} => std.sys.Stdio.eprintln("Could not clean up $path (${kind.message()})")
+    }
+}
+
+priv fn run_studio(cmd:std.sys.Command) needs {std.sys.Process} fails {std.sys.IoError,McpError} {
+    let result=std.sys.run_bytes(cmd,4194304)?
+    if result.timed_out {fail McpError{message:"Studio timed out"}}
+    if result.truncated {fail McpError{message:"Studio output exceeded 4 MiB"}}
+    if result.status!=(.Code{code:0}) {
+        let out=std.text.from_utf8(result.stdout) ?? ""
+        let err=std.text.from_utf8(result.stderr) ?? ""
+        let message=if !out.is_empty() {out} else if !err.is_empty() {err} else {"Studio failed"}
+        let end=message.floor_char_boundary(std.num.min(message.len(),1500))
+        fail McpError{message:message[0..end].trim()}
+    }
+}
+
+priv fn open_studio(cmd:std.sys.Command) -> u32 needs {std.sys.Process} fails {std.sys.IoError} {
+    let child=std.sys.spawn_io(cmd,std.sys.SpawnOptions{
+        stdin:.Null,stdout:.Null,stderr:.Null,own_group:false,reset_sigpipe:true,detached:true
+    })?
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(pid) => pid,
+        .Err(error) => {
+            let std.sys.IoDetachError{child:owned,error:reason}=move error
+            std.sys.IoChild.abort(move owned)
+            fail reason
+        }
+    }
+}
+
+priv fn preview_content(mut cmd:std.sys.Command,name:str,edit:McpEdit) -> str needs {std.sys.Process,std.sys.Fs} fails {std.sys.IoError,McpError} {
+    let mode=edit.view_name
+    let editor=mode=="editor" || mode=="timeline"
+    if mode=="timeline" {cmd.args.push("--timeline")}
+    cmd.args.push(if editor {"--preview"} else {"--sheet"})
+    run_studio(cmd)?
+    let suffix=if editor {"-editor"} else if mode=="hero" {""} else {"-$mode"}
+    let png=std.sys.Fs.read(mcp_path(cmd.cwd,"$name$suffix.png"))?
+    let data=std.enc.base64_str(png,.Standard)
+    let meta="{\"name\":\"$name\",\"frame\":${edit.frame},\"view\":\"$mode\"}"
+    let text=mcp_text(meta)
+    "[$text,{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"$data\"}]"
+}
+
+priv fn mcp_call(exe:str,root:str,tool:str,args:std.json.Value) -> str
+    needs {Ray,std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Stdio} fails {McpError,std.sys.IoError,std.Malformed} {
+    let edit=parse_mcp_edit(tool,args)?
+    if tool=="forge_schema" {return mcp_content(mcp_schema(edit.section)?)}
+    let folder=mcp_path(root,"characters")
+    let recipes=mcp_catalog(folder)?
+    if tool=="forge_catalog" {
+        return mcp_content("{\"root\":${std.json.encode(root)},\"built\":true,\"recipes\":${std.json.encode(recipes)}}")
+    }
+    let name=edit.character
+    let recipe=mcp_path(folder,"$name.forge")
+    let flags:Vec<str>=["--character",recipe.clone()]
+    let clip=""
+    let found=false
+    for entry in recipes {
+        if entry.character!=name {continue}
+        found=true
+        if entry.clip {
+            clip=mcp_path(folder,"$name.pose")
+            flags.push("--pose")
+        }
+    }
+    if !found {fail McpError{message:"Unknown recipe. Use forge_catalog to list available names."}}
+    for flag in edit.flags {flags.push(flag.clone())}
+    let report=mcp_check(flags,clip)?
+    if tool=="forge_check" {return mcp_content(report)}
+    let actor=std.json.decode<std.json.Value>(report) ?? .Null
+    if mcp_field(actor,"name")!=name {fail McpError{message:"Recipe name must match the file stem"}}
+
+    // Isolate raylib, file outputs and the visible editor from the long-lived server.
+    let work=mcp_workdir(root,tool!="forge_preview")?
+    errdefer discard_workdir(work)
+    if !clip.is_empty() {
+        let _bytes=std.sys.Fs.copy_file(clip,mcp_path(work,"$name.pose"))?
+    }
+    let cmd=std.sys.command(exe)
+    cmd.cwd=work.clone()
+    cmd.args=move flags
+    if tool=="forge_open" {
+        let pid=open_studio(cmd)?
+        return mcp_content("{\"name\":\"$name\",\"pid\":$pid,\"workingDirectory\":${std.json.encode(work)}}")
+    }
+    cmd.timeout_ns=60000000000
+    if tool=="forge_preview" {
+        let content=preview_content(mut cmd,name,edit)?
+        std.sys.Fs.remove_tree(work)?
+        return content
+    }
+    cmd.args.push("--export")
+    cmd.args.push("--snapshot")
+    run_studio(cmd)?
+    let files:Vec<str>=[]
+    for file in std.sys.Fs.list(work)? {files.push(mcp_path(work,file.name))}
+    mcp_content("{\"name\":\"$name\",\"frame\":${edit.frame},\"recipe\":${std.json.encode(recipe)},\"files\":${std.json.encode(files)}}")
+}

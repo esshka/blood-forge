@@ -1,26 +1,69 @@
 // SPDX-License-Identifier: Apache-2.0
 // Exercise MCP over stdin/stdout against a fresh copy of the compiled editor.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const source = fileURLToPath(new URL('../', import.meta.url));
-// Node resolves the server module's path through /var -> /private/var on macOS.
+// Studio resolves its own path through /var -> /private/var on macOS.
 const dir = realpathSync(mkdtempSync(join(tmpdir(), 'Blood Forge plugin ')));
 const render = process.argv.includes('--render');
 const request = (id, method, params) => ({ jsonrpc: '2.0', id, method, params });
 const call = (id, name, args = {}) => request(id, 'tools/call', { name, arguments: args });
 const edit = { character: 'Sauron', frame: 22, params: { crown: 51 }, joints: { head_turn: 15 } };
 
+// A real client keeps stdin open while waiting for the server. Exercise the
+// generated command without any runtime on PATH, from an unrelated folder.
+async function checkStream(server) {
+  const child = spawn(server.command, server.args, {
+    cwd: tmpdir(), env: { ...process.env, PATH: '' }, timeout: 15000
+  });
+  const exited = once(child, 'close');
+  const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const read = async () => JSON.parse((await replies.next()).value);
+  try {
+    child.stdin.write('bad json\n' + 'x'.repeat(1048577) + '\n');
+    child.stdin.write('{"jsonrpc":"2.0","id":"live","method":"pi');
+    assert.equal((await read()).error.code, -32700);
+    assert.equal((await read()).error.code, -32600);
+    child.stdin.write('ng"}\r\n');
+    assert.deepEqual(await read(), { jsonrpc: '2.0', id: 'live', result: {} });
+    child.stdin.end(JSON.stringify(call('last', 'forge_catalog')));
+    const catalog = await read();
+    assert.equal(catalog.id, 'last');
+    assert.equal(JSON.parse(catalog.result.content[0].text).root, dir);
+    assert.equal((await exited)[0], 0);
+  } finally {
+    if (child.exitCode === null) child.kill();
+  }
+}
+
 try {
   mkdirSync(join(dir, 'integrations'));
   mkdirSync(join(dir, 'characters'));
   const studio = process.platform === 'darwin' ? 'Studio' : 'Studio.exe';
-  for (const file of [studio, 'integrations/server.mjs', 'characters/BaradDur.parts',
+  for (const file of [studio, 'LICENSE', 'integrations/codex-marketplace.json',
+    'integrations/claude-marketplace.json', 'characters/BaradDur.parts',
     'characters/Sauron.forge', 'characters/Sauron.pose']) copyFileSync(join(source, file), join(dir, file));
+  cpSync(join(source, 'integrations/plugin'), join(dir, 'integrations/plugin'), { recursive: true });
+  const binary = join(dir, studio);
+  const setup = spawnSync(binary, ['--install-plugin', 'both', '--prepare-only'], {
+    cwd: tmpdir(), encoding: 'utf8', timeout: 15000
+  });
+  assert.equal(setup.status, 0, setup.stderr);
+  const plugin = join(setup.stdout.trim(), 'plugins/blood-forge');
+  assert.equal(plugin, join(dir, '.deps/forge-marketplace/plugins/blood-forge'));
+  for (const file of ['.codex-plugin/plugin.json', '.claude-plugin/plugin.json', 'skills/forge/SKILL.md']) {
+    assert.deepEqual(readFileSync(join(plugin, file)), readFileSync(join(source, 'integrations/plugin', file)));
+  }
+  const server = JSON.parse(readFileSync(join(plugin, '.mcp.json'), 'utf8')).mcpServers['blood-forge'];
+  assert.deepEqual(server, { command: binary, args: ['--mcp'] });
+  await checkStream(server);
   const requests = [
     request(1, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'check', version: '1' } }),
     request(undefined, 'notifications/initialized', {}),
@@ -39,7 +82,7 @@ try {
     requests.push(call(16, 'forge_preview', { ...edit, view: 'timeline' }));
     requests.push(call(17, 'forge_preview', { ...edit, view: 'hero' }));
   }
-  const child = spawnSync(process.execPath, [join(dir, 'integrations/server.mjs')], {
+  const child = spawnSync(server.command, server.args, {
     cwd: tmpdir(), input: requests.map(r => JSON.stringify(r)).join('\n') + '\n',
     timeout: 120000, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8'
   });

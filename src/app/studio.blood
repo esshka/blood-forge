@@ -115,7 +115,7 @@ priv fn stage(e:Editor,controls:Vec<Dial>,a:Motion,rig:Vec<Bone>,m:Mesh,shading:
     screen(e,controls,a,rig,m,regular,bold)?
 }
 
-priv fn studio(args:Vec<str>) -> u8 needs { Ray,std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+priv fn studio(args:Vec<str>,clip_path:str="") -> u8 needs { Ray,std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     if args.contains("--schema") {
         std.sys.Stdio.write_out(design_schema())?
         return 0
@@ -165,7 +165,8 @@ priv fn studio(args:Vec<str>) -> u8 needs { Ray,std.sys.Fs,std.sys.Stdio } fails
         e.params=move p
     }
     if bundled || args.contains("--pose") {
-        let source=if args.contains("--pose") {"${e.actor}.pose"} else {"characters/Sauron.pose"}
+        let source=if !clip_path.is_empty() {clip_path.clone()}
+            else if args.contains("--pose") {"${e.actor}.pose"} else {"characters/Sauron.pose"}
         let .Some(clip)=parse_motion(std.sys.Fs.read_text(source) ?? "") else {
             std.sys.Stdio.write_out("Missing or invalid $source\n")?
             return 2

@@ -1,0 +1,78 @@
+namespace forge
+
+priv fn mcp_text(body:str) -> str {
+    "{\"type\":\"text\",\"text\":${std.json.encode(body)}}"
+}
+priv fn mcp_content(body:str) -> str {"[${mcp_text(body)}]"}
+
+priv fn rpc_error(id:str,code:i32,message:str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(message)}}}"
+}
+
+priv fn tool_result(exe:str,root:str,params:std.json.Value) -> str needs {Ray,std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Stdio} {
+    let tool=mcp_field(params,"name")
+    let arguments=params.get("arguments") ?? .Object{keys:std.buf.new<str>(),values:std.buf.new<std.json.Value>()}
+    try {
+        let content=mcp_call(exe,root,tool,arguments)?
+        "{\"content\":$content}"
+    } catch {
+        McpError {message} => mcp_failure(message),
+        std.sys.IoError {kind,path} => mcp_failure("$path (${kind.message()})"),
+        std.Malformed {} => mcp_failure("Invalid text in Studio output")
+    }
+}
+
+priv fn mcp_failure(message:str) -> str {
+    "{\"isError\":true,\"content\":${mcp_content(message)}}"
+}
+
+priv fn mcp_reply(exe:str,root:str,line:[u8]) -> str needs {Ray,std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Stdio} {
+    let .Ok(req)=try std.json.decode_value_bytes(line,64) else {return rpc_error("null",-32700,"Parse error")}
+    let method=mcp_field(req,"method")
+    if mcp_field(req,"jsonrpc")!="2.0" || method.is_empty() {return rpc_error("null",-32600,"Invalid request")}
+    let .Ok(key)=try req.get("id") else {return ""}
+    if !(key is .Number {..}) && !(key is .Str {..}) && !(key is .Null) {
+        return rpc_error("null",-32600,"Invalid request")
+    }
+    let id=std.json.encode(key)
+    let params=req.get("params") ?? .Null
+    let result=""
+    if method=="initialize" {
+        let versions:Vec<str>=["2025-11-25","2025-06-18","2025-03-26","2024-11-05"]
+        let requested=mcp_field(params,"protocolVersion")
+        let version=if versions.contains(requested) {requested} else {versions[0].clone()}
+        result="{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"blood-forge\",\"version\":\"1.1.0\"}}"
+    } else if method=="ping" {result="{}"}
+    else if method=="tools/list" {result=mcp_tools()}
+    else if method=="tools/call" {result=tool_result(exe,root,params)}
+    else {return rpc_error(id,-32601,"Method not found")}
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
+}
+
+// Stdio messages can span reads or share a read. Bound each line separately
+// and discard oversized input through its newline before accepting another.
+priv fn serve_mcp(exe:str,root:str) needs {Ray,std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Stdio} fails {std.sys.IoError} {
+    let chunk=std.bytes.Bytes.new()
+    let line=std.bytes.Bytes.new()
+    let oversized=false
+    while true {
+        chunk.clear()
+        let n=std.sys.Stdio.read_in(mut chunk)?
+        if n==0 {
+            if line.len()==0 {break}
+            chunk.push_byte(10)
+        }
+        for i in 0..chunk.len() {
+            if chunk.byte(i)==10 {
+                if line.len()==0 {continue}
+                let response=if oversized {rpc_error("null",-32600,"Request exceeds 1 MiB")}
+                    else {mcp_reply(exe,root,line.view_of())}
+                if !response.is_empty() {std.sys.Stdio.write_out("$response\n")?}
+                line.clear()
+                oversized=false
+            } else if line.len()<1048576 {line.push_byte(chunk.byte(i))}
+            else {oversized=true}
+        }
+        if n==0 {break}
+    }
+}

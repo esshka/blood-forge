@@ -2,6 +2,20 @@ namespace forge
 
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
     provide { Ray, std.sys.Host } {
-        return studio(std.os.args())?
+        let args=std.os.args()
+        if !args.is_empty() && (args[0]=="--mcp" || args[0]=="--install-plugin") {
+            let exe=provide {std.os.Libc} {std.os.self_path() ?? ""}
+            let root=std.path.parent_in(std.path.host_flavor(),exe) ?? ""
+            if root.is_empty() {
+                std.sys.Stdio.eprintln("Could not locate Studio.")
+                return 1
+            }
+            if args[0]=="--mcp" && args.len()==1 {
+                serve_mcp(exe,root)?
+                return 0
+            }
+            return install_plugin(exe,root,args)
+        }
+        return studio(args)?
     }
 }

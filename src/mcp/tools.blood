@@ -1,0 +1,107 @@
+namespace forge
+
+priv struct McpError { message:str }
+priv struct McpEdit {
+    character:str="Sauron", frame:u64=0, flags:Vec<str>=[], view_name:str="editor", section:str=""
+}
+
+priv fn preview_views() -> Vec<str> {["editor","timeline","hero","front","side","back","portrait"]}
+
+priv fn tool_spec(name:str,description:str,fields:str,read_only:bool) -> str {
+    let spec="{\"name\":${std.json.encode(name)},\"description\":${std.json.encode(description)},"
+    spec.push("\"inputSchema\":{\"type\":\"object\",\"properties\":{$fields},\"additionalProperties\":false},")
+    spec.push("\"annotations\":{\"readOnlyHint\":$read_only,\"destructiveHint\":false,\"openWorldHint\":false}}")
+    spec
+}
+
+priv fn mcp_tools() -> str {
+    let pattern="^[A-Za-z][A-Za-z0-9_-]{0,39}$"
+    let edit="\"character\":{\"type\":\"string\",\"pattern\":${std.json.encode(pattern)},\"description\":\"Recipe basename from forge_catalog. Defaults to Sauron.\"},"
+    edit.push("\"frame\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":4194303}")
+    for key in ["params","joints","blends"] {
+        let kind=if key=="joints" {"integer"} else {"number"}
+        edit.push(",\"$key\":{\"type\":\"object\",\"propertyNames\":{\"pattern\":${std.json.encode(pattern)}},")
+        edit.push("\"additionalProperties\":{\"type\":\"$kind\"},\"maxProperties\":128}")
+    }
+    let section="\"section\":{\"type\":\"string\",\"description\":\"Optional dot-separated schema section.\"}"
+    let preview="$edit,\"view\":{\"type\":\"string\",\"enum\":${std.json.encode(preview_views())}}"
+    let tools:Vec<str>=[
+        tool_spec("forge_catalog","List installed character recipes, clips and the connected project folder.","",true),
+        tool_spec("forge_schema","Read Studio fields, limits and Forge commands. Try joints or forge3.geometry.",section,true),
+        tool_spec("forge_check","Validate a recipe and preview edits as JSON without saving.",edit,true),
+        tool_spec("forge_preview","Render one inline PNG with the supplied edits. Requires a local graphics context.",preview,true),
+        tool_spec("forge_export","Save an OBJ, MTL and editable snapshot in a fresh exports folder.",edit,false),
+        tool_spec("forge_open","Open a visible Studio window with the supplied edits. Use only when requested.",edit,false)
+    ]
+    let list=std.text.join(tools,",")
+    "{\"tools\":[$list]}"
+}
+
+priv fn mcp_field(obj:std.json.Value,key:str) -> str {
+    let item=obj.get(key) ?? .Null
+    if item is .Str {value} {return value.clone()}
+    ""
+}
+
+priv fn mcp_number(item:std.json.Value) -> f64 fails {McpError} {
+    let .Number {value}=item else {fail McpError{message:"Expected a number"}}
+    let n=std.num.parse_f64(value.text) ?? std.f64.NAN
+    if !std.f64.is_finite(n) {fail McpError{message:"Expected a finite number"}}
+    n
+}
+
+priv fn edit_map(mut edit:McpEdit,key:str,obj:std.json.Value) fails {McpError} {
+    let .Object {keys,values}=obj else {fail McpError{message:"Expected a numeric map"}}
+    if keys.len()>128 {fail McpError{message:"Too many $key"}}
+    let flag=if key=="params" {"--param"} else if key=="joints" {"--joint"} else {"--blend"}
+    for i in 0..keys.len() {
+        let name=keys.get(i)
+        let n=mcp_number(values.get(i))?
+        if !symbol_id(name) || (key=="joints" && n!=std.f64.trunc(n)) {
+            fail McpError{message:"Invalid $key entry"}
+        }
+        edit.flags.push(flag.clone())
+        if n==std.f64.trunc(n) && n>= -4194304.0 && n<=4194304.0 {
+            edit.flags.push("$name=${n.to_i64()}")
+        } else {edit.flags.push("$name=$n")}
+    }
+}
+
+priv fn parse_mcp_edit(tool:str,args:std.json.Value) -> McpEdit fails {McpError} {
+    let edit=McpEdit{}
+    let .Object {keys,values}=args else {fail McpError{message:"Expected an argument object"}}
+    let actor=tool=="forge_preview" || tool=="forge_export" || tool=="forge_check" || tool=="forge_open"
+    if !actor && tool!="forge_catalog" && tool!="forge_schema" {fail McpError{message:"Unknown Blood Forge tool"}}
+    for i in 0..keys.len() {
+        let key=keys.get(i)
+        let item=values.get(i)
+        if actor && (key=="params" || key=="joints" || key=="blends") {
+            edit_map(mut edit,key,item)?
+        } else if actor && key=="frame" {
+            let n=mcp_number(item)?
+            if n<0.0 || n>4194303.0 || n!=std.f64.trunc(n) {fail McpError{message:"Invalid frame"}}
+            edit.frame=n.to_u64()
+            edit.flags.push("--frame")
+            edit.flags.push("${edit.frame}")
+        } else {
+            let .Str {value}=item else {fail McpError{message:"Invalid argument $key"}}
+            if actor && key=="character" && symbol_id(value) {edit.character=value.clone()}
+            else if tool=="forge_schema" && key=="section" {edit.section=value.clone()}
+            else if tool=="forge_preview" && key=="view" && preview_views().contains(value) {edit.view_name=value.clone()}
+            else {fail McpError{message:"Unknown or invalid argument $key"}}
+        }
+    }
+    edit
+}
+
+priv fn mcp_schema(section:str) -> str fails {McpError} {
+    let schema=design_schema()
+    if section.is_empty() {return schema}
+    let item=std.json.decode<std.json.Value>(schema) ?? .Null
+    for key in section.split(".") {
+        if !symbol_id(key) {fail McpError{message:"Unknown schema section"}}
+        item=item.get(key) ?? .Null
+        if item is .Null {fail McpError{message:"Unknown schema section"}}
+    }
+    std.json.encode(item)
+}

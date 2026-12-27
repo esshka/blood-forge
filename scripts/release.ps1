@@ -88,8 +88,8 @@ try {
     try {
         $sample = & "$probe/Studio.exe" --check | ConvertFrom-Json
         if ($LASTEXITCODE -or !$sample.valid -or $sample.keys -ne 5) { throw 'Invalid packaged sample' }
-        $manifest = & "$probe/connect.ps1" -PrepareOnly
-        if (!(Test-Path -LiteralPath "$manifest/plugins/blood-forge/.mcp.json")) { throw 'Missing MCP transport' }
+        $manifest = & "$probe/Studio.exe" --install-plugin both --prepare-only
+        if ($LASTEXITCODE -or !(Test-Path -LiteralPath "$manifest/plugins/blood-forge/.mcp.json")) { throw 'Missing MCP transport' }
         & node integrations/test.mjs
         if ($LASTEXITCODE) { throw 'Packaged MCP checks failed.' }
     } finally { Pop-Location }
