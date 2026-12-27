@@ -2,13 +2,14 @@
 // Exercise MCP over stdin/stdout against a fresh copy of the compiled editor.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const source = fileURLToPath(new URL('../', import.meta.url));
-const dir = mkdtempSync(join(tmpdir(), 'Blood Forge plugin '));
+// Node resolves the server module's path through /var -> /private/var on macOS.
+const dir = realpathSync(mkdtempSync(join(tmpdir(), 'Blood Forge plugin ')));
 const render = process.argv.includes('--render');
 const request = (id, method, params) => ({ jsonrpc: '2.0', id, method, params });
 const call = (id, name, args = {}) => request(id, 'tools/call', { name, arguments: args });
@@ -17,7 +18,8 @@ const edit = { character: 'Sauron', frame: 22, params: { crown: 51 }, joints: { 
 try {
   mkdirSync(join(dir, 'integrations'));
   mkdirSync(join(dir, 'characters'));
-  for (const file of ['Studio.exe', 'integrations/server.mjs', 'characters/BaradDur.parts',
+  const studio = process.platform === 'darwin' ? 'Studio' : 'Studio.exe';
+  for (const file of [studio, 'integrations/server.mjs', 'characters/BaradDur.parts',
     'characters/Sauron.forge', 'characters/Sauron.pose']) copyFileSync(join(source, file), join(dir, file));
   const requests = [
     request(1, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'check', version: '1' } }),

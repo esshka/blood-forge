@@ -8,7 +8,8 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const studio = join(root, 'Studio.exe');
+const mac = process.platform === 'darwin';
+const studio = join(root, mac ? 'Studio' : 'Studio.exe');
 const recipes = join(root, 'characters');
 const idPattern = '^[A-Za-z][A-Za-z0-9_-]{0,39}$';
 const identifier = new RegExp(idPattern);
@@ -75,7 +76,7 @@ function catalog() {
 }
 
 function run(cwd, args) {
-  if (!regular(studio)) throw Error('Studio.exe is missing. Run .\\build.ps1 in ' + root);
+  if (!regular(studio)) throw Error(`${studio} is missing. Run ${mac ? './build.sh' : '.\\build.ps1'} in ${root}`);
   try {
     return execFileSync(studio, args, {
       cwd, timeout: 60000, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8', windowsHide: true,

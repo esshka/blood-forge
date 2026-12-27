@@ -1,6 +1,7 @@
 # Local toolchain and build output
 .deps/
 .blood/
+/Studio
 *.exe
 *.dll
 *.lib

@@ -6,7 +6,7 @@ The plugin exposes the local Studio executable over the [Model Context Protocol]
 
 ## Install
 
-On Windows, use the prebuilt application or [build Studio](../../README.md#quick-start). Install Node.js 20 or newer. Open PowerShell in the project directory. Run the command for the client you want to configure.
+Use the prebuilt Windows application or [build Studio](../../README.md#quick-start) on Windows or macOS. Install Node.js 20 or newer. Open PowerShell in the project directory. On macOS use PowerShell 7 (`pwsh`). Run the command for the client you want to configure.
 
 | Client | Command |
 | --- | --- |
@@ -25,7 +25,7 @@ For the [quick start](../../README.md#agent-quick-start), call `forge_catalog` t
 If the tools are unavailable in the current session, run this PowerShell block from the project root. It uses the bundled clip and writes the preview into a new folder under `exports/`. It leaves existing renders and working poses untouched.
 
 ```powershell
-$studio = (Resolve-Path .\Studio.exe).Path
+$studio = if ($IsMacOS) { (Resolve-Path ./Studio).Path } else { (Resolve-Path .\Studio.exe).Path }
 $recipe = (Resolve-Path .\characters\Sauron.forge).Path
 $out = New-Item -ItemType Directory -Path ("exports/preview-" + [guid]::NewGuid().ToString('N'))
 Copy-Item .\characters\Sauron.pose -Destination $out.FullName
@@ -78,8 +78,8 @@ The bridge launches Studio per operation. It cannot read unsaved edits in anothe
 Run these checks from a built checkout.
 
 ```powershell
-node .\integrations\test.mjs
-node .\integrations\test.mjs --render
+node integrations/test.mjs
+node integrations/test.mjs --render
 ```
 
 The first test exercises the MCP handshake, tool discovery, schema queries, validation, isolated export and error handling. The second also verifies timeline and model PNGs. Neither test changes a client profile.

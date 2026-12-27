@@ -1,6 +1,6 @@
 # Blood Forge agent guide
 
-Blood Forge is a Windows x64 character editor written in Blood. Work from the directory containing `package.blood`. Keep the UI, code comments, recipes, plugin descriptions and project documentation in English.
+Blood Forge is a character editor written in Blood for Windows x64 and macOS arm64. Work from the directory containing `package.blood`. Keep the UI, code comments, recipes, plugin descriptions and project documentation in English.
 
 ## First session
 
@@ -25,8 +25,8 @@ Blood Forge is a Windows x64 character editor written in Blood. Work from the di
 ## Editing and verification
 
 - Keep `package.blood` at the root. Blood discovers nested sources in the same `forge` namespace. Add subsystem tests under `tests/<area>/`.
-- Run `.\build.ps1` for Blood checks, tests, lint and compilation. Close Studio before rebuilding the same executable. For an occupied binary, use a separate checkout.
-- Run `.\scripts\check-workshop.ps1` against the compiled editor. It also exercises the first standalone example in each language reference. Use `-Render` for viewport work and `-VoiceTest` for the optional Windows speech bridge.
+- Run `.\build.ps1` on Windows or `./build.sh` on macOS for Blood checks, tests, lint and compilation. Close Studio before rebuilding the same executable. For an occupied binary, use a separate checkout.
+- Run `.\scripts\check-workshop.ps1` (macOS: `pwsh -File ./scripts/check-workshop.ps1`) against the compiled editor. It also exercises the first standalone example in each language reference. Use `-Render` for viewport work and `-VoiceTest` for the optional Windows speech bridge.
 - Run `node integrations/test.mjs` for the MCP bridge and add `--render` for PNG checks. Use `.\connect.ps1 -PrepareOnly` to inspect generated manifests without installing a plugin.
 - Keep generated credentials, local plugin paths, personal sessions, caches, binaries and export folders out of Git. The screenshots in `docs/assets/` are curated documentation assets.
 - Report the checks you ran and any limits. Preparing a local release does not authorize a push or public upload.
